@@ -1,39 +1,55 @@
-# Photo Organizer - Milestone 1
+# Photo Organizer - Milestone 1.1
 
-A local-first, **read-only media inventory** for Windows 10, browsable from a Mac on the same home network. This is a prototype, not a backup solution.
+Local-first Windows 10 photo/video inventory. FastAPI + SQLite + React/Vite. **Does not move, rename, delete, or upload original media.**
+
+## What's fixed
+
+JavaScript assets are served with explicit `text/javascript` MIME type, and CSS with `text/css`. This addresses blank dashboards caused by a Windows environment returning `text/plain` for built `.js` files. Also includes a clean React dashboard and build instructions.
 
 ## Requirements
-- Windows 10 with Python 3.11+ (Python launcher `py`) and Node.js LTS + npm.
-- The Windows PC must stay on while the Mac accesses the dashboard.
-- Run only on a trusted private network. This prototype has **no authentication**; anyone who can reach port 8765 can see indexed file paths and start scans. Do not port-forward, expose it to the internet, or use it on public Wi-Fi.
 
-## Setup (Windows PowerShell or Command Prompt)
-1. Unzip the project to a local folder (e.g. `C:\photo-organizer`).
-2. Open a terminal in `frontend` and run:
-   ```
-   npm install
-   npm run build
-   ```
-3. Double-click `start-windows.bat` at the project root. It creates a Python virtual environment and installs the FastAPI dependencies. Keep the window open.
-4. On Windows visit `http://localhost:8765`.
-5. In the scan box, replace the example `D:\Photos` with your **real Windows folders**, one per line. Click Start Scan.
-6. Find your Windows LAN IPv4 address using `ipconfig` (example: `192.168.1.25`). On your Mac visit `http://192.168.1.25:8765`. If needed, allow Python/port 8765 through Windows Defender Firewall **only for Private networks**. Do not enable Public network access.
+- Windows 10 with Python 3.11+ and Node.js LTS/npm installed.
+- Git (if updating your repository).
+- Private home network only. **No authentication**: any device that can reach port 8765 can view indexed paths and trigger scans. Do not port-forward or expose this service on public networks.
 
-## Features
-- Scans up to 20 existing folders per job, recursively.
-- Indexes common photo and video extensions in `data/media.db` (SQLite).
-- Displays counts, sizes, year breakdown, and paginated paths.
-- Scan can be stopped. Restarting a scan updates indexed records.
-- **Does not modify, move, delete, hash or upload media.**
+## Update your existing GitHub clone
 
-## Limitations / next milestones
-- Dates currently use **file modification time**, not EXIF capture time. This can be inaccurate after copying files.
-- Index retains paths for missing/deleted files until a later cleanup feature is added.
-- No thumbnail/image previews, deduplication, similarity detection, or quality ranking yet.
-- No login/authentication. Protect the home network and the local SQLite database.
-- Large scans can take time; inaccessible folders count as errors.
-- A process restart does not resume mid-directory; re-scanning is safe and updates existing paths.
-- Avoid scanning system directories or network shares you don't trust.
+1. Back up any local edits. Stop the server with Ctrl+C.
+2. Copy the contents of this ZIP's `photo-organizer` folder **into your existing repository root**, overwriting tracked project source files. Do not delete your existing `data` directory or `.git` folder.
+3. From Windows CMD:
 
-## Development
-`cd frontend && npm run dev` serves the React UI for development, but it is not wired to proxy the API. Use `npm run build` then `start-windows.bat` for integrated testing.
+```cmd
+cd /d C:\photo-organizer\frontend
+npm install
+npm run build
+cd ..
+start-windows.bat
+```
+
+4. Open http://localhost:8765 and hard-refresh with Ctrl+Shift+R.
+5. In F12 > Network, verify the built JS returns `200` and `Content-Type: text/javascript`.
+6. After verifying, publish:
+
+```cmd
+git status
+git add .
+git commit -m "Fix frontend JS MIME type and restore dashboard"
+git push origin main
+```
+
+If your clone lives elsewhere, replace `C:\photo-organizer` with the actual path. Never overwrite `.git` or a personal media database.
+
+## First test
+
+- In the dashboard, enter a **real Windows folder path**, e.g. `D:\Photos`, one path per line.
+- Start with 100-500 photos. Watch scan status and visit http://localhost:8765/api/stats.
+- Scan results are saved in `data/media.db` (ignored by Git).
+- To access from a Mac on the same home network, find the Windows IPv4 address using `ipconfig` and open `http://WINDOWS-IP:8765`. Restrict Windows Defender Firewall rule to Private networks.
+
+## Known limitations
+
+- Uses file **modification** date, not EXIF capture date.
+- No thumbnail browsing, deduplication, similarity detection, or quality scoring yet.
+- Existing index entries for removed files are not purged automatically.
+- Restarting a scan updates indexed paths but does not resume at the exact interrupted file.
+- This is a local prototype, not a backup solution. Windows 10 should be kept protected with ESU or upgraded.

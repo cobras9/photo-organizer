@@ -1,12 +1,64 @@
-import React,{useEffect,useState} from 'react';import{createRoot}from'react-dom/client';import './style.css';
-type Media={path:string;kind:string;size:number;year:number;month:number;extension:string};
-const fmt=(n:number)=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
-function App(){const[paths,setPaths]=useState('D:\\Photos');const[status,setStatus]=useState<any>({});const[stats,setStats]=useState<any>({totals:[],years:[],files:0});const[items,setItems]=useState<Media[]>([]);const[total,setTotal]=useState(0);const[page,setPage]=useState(1);const[year,setYear]=useState('');const[kind,setKind]=useState('');const[msg,setMsg]=useState('');
-async function json(url:string,options?:RequestInit){const r=await fetch(url,options);const d=await r.json();if(!r.ok)throw Error(d.detail||'Request failed');return d}
-async function refresh(){try{const[s,t]=await Promise.all([json('/api/status'),json('/api/stats')]);setStatus(s);setStats(t)}catch(e){setMsg(String(e))}}
-async function load(p=page,y=year,k=kind){try{const q=new URLSearchParams({page:String(p),page_size:'50'});if(y)q.set('year',y);if(k)q.set('kind',k);const d=await json('/api/media?'+q);setItems(d.items);setTotal(d.total)}catch(e){setMsg(String(e))}}
-useEffect(()=>{refresh();const id=setInterval(refresh,2000);return()=>clearInterval(id)},[]);useEffect(()=>{load()},[page,year,kind,stats.files]);
-async function scan(){try{setMsg('');await json('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:paths.split('\n').map(s=>s.trim()).filter(Boolean)})});refresh()}catch(e){setMsg(String(e))}}
-async function stop(){try{await json('/api/stop',{method:'POST'});setMsg('已要求停止，正在完成目前批次。')}catch(e){setMsg(String(e))}}
-return <main><header><h1>📷 Photo Organizer</h1><span className="badge">Milestone 1 · 唯讀索引</span></header><p className="sub">照片留在 Windows 原始硬碟。只讀取檔案資訊並建立 SQLite 索引。</p><section><h2>掃描資料夾</h2><label htmlFor="paths">Windows 資料夾路徑（每行一個）</label><textarea id="paths" value={paths} onChange={e=>setPaths(e.target.value)} rows={3}/><div className="actions"><button disabled={status.running} onClick={scan}>開始掃描</button><button disabled={!status.running} onClick={stop} className="secondary">停止掃描</button><span>{status.running?'掃描中':'閒置'} · 本次已索引 {status.indexed||0} · 錯誤 {status.errors||0}</span></div><small className="path">{status.current}</small>{msg&&<p role="alert" className="error">{msg}</p>}</section><div className="cards">{['photo','video'].map(k=>{const x=stats.totals.find((t:any)=>t.kind===k);return <article key={k}><span>{k==='photo'?'照片':'影片'}</span><strong>{(x?.count||0).toLocaleString()}</strong><small>{fmt(x?.bytes||0)}</small></article>})}<article><span>索引總數</span><strong>{stats.files.toLocaleString()}</strong><small>不包含其他類型檔案</small></article></div><section><h2>年份分布</h2><div className="years">{stats.years.map((x:any)=><button key={x.year+x.kind} className="chip" onClick={()=>{setYear(String(x.year));setKind(x.kind);setPage(1)}}>{x.year} · {x.kind==='photo'?'照片':'影片'}：{x.count}</button>)}</div><p className="hint">注意：Milestone 1 使用檔案最後修改日期，尚未讀取 EXIF 真正拍攝日期。</p></section><section><h2>媒體索引</h2><div className="filters"><label>年份 <input value={year} onChange={e=>{setYear(e.target.value);setPage(1)}} placeholder="全部" type="number"/></label><label>類型 <select value={kind} onChange={e=>{setKind(e.target.value);setPage(1)}}><option value="">全部</option><option value="photo">照片</option><option value="video">影片</option></select></label><span>符合 {total.toLocaleString()} 筆</span></div><div className="scroll"><table><thead><tr><th>路徑</th><th>類型</th><th>日期*</th><th>大小</th></tr></thead><tbody>{items.map(x=><tr key={x.path}><td title={x.path}>{x.path}</td><td>{x.kind}</td><td>{x.year}-{String(x.month).padStart(2,'0')}</td><td>{fmt(x.size)}</td></tr>)}</tbody></table></div><div className="actions"><button className="secondary" disabled={page<=1} onClick={()=>setPage(page-1)}>上一頁</button><span>第 {page} 頁</span><button className="secondary" disabled={page*50>=total} onClick={()=>setPage(page+1)}>下一頁</button></div></section><footer>*日期為檔案修改時間。此版本不產生縮圖、不讀取照片內容、不移動或刪除原始檔案。</footer></main>}
+import {useEffect, useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import './style.css';
+
+type Media = {path:string; kind:string; size:number; year:number; month:number};
+type Stats = {files:number; totals:{kind:string;count:number;bytes:number}[]; years:{year:number;kind:string;count:number}[]};
+type Status = {running:boolean;scanned:number;indexed:number;errors:number;current:string};
+const fmt = (n:number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : n < 1073741824 ? `${(n/1048576).toFixed(1)} MB` : `${(n/1073741824).toFixed(2)} GB`;
+async function api<T>(url:string, init?:RequestInit):Promise<T> {
+  const response=await fetch(url,init);
+  const data=await response.json();
+  if(!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  return data as T;
+}
+function App(){
+  const [paths,setPaths]=useState('D:\\Photos');
+  const [stats,setStats]=useState<Stats>({files:0,totals:[],years:[]});
+  const [status,setStatus]=useState<Status>({running:false,scanned:0,indexed:0,errors:0,current:''});
+  const [items,setItems]=useState<Media[]>([]);
+  const [total,setTotal]=useState(0);
+  const [year,setYear]=useState('');
+  const [kind,setKind]=useState('');
+  const [page,setPage]=useState(1);
+  const [message,setMessage]=useState('');
+  useEffect(()=>{
+    let alive=true;
+    async function refresh(){try{
+      const [s,t]=await Promise.all([api<Status>('/api/status'),api<Stats>('/api/stats')]);
+      if(alive){setStatus(s);setStats(t)}
+    }catch(e){if(alive)setMessage(String(e))}}
+    refresh();const timer=window.setInterval(refresh,2500);
+    return ()=>{alive=false;clearInterval(timer)};
+  },[]);
+  useEffect(()=>{
+    let alive=true;
+    const params=new URLSearchParams({page:String(page),page_size:'50'});
+    if(year)params.set('year',year);
+    if(kind)params.set('kind',kind);
+    api<{total:number;items:Media[]}>('/api/media?'+params).then(d=>{if(alive){setTotal(d.total);setItems(d.items)}}).catch(e=>{if(alive)setMessage(String(e))});
+    return ()=>{alive=false};
+  },[page,year,kind,stats.files]);
+  async function start(){try{
+    setMessage('');
+    await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:paths.split('\n').map(p=>p.trim()).filter(Boolean)})});
+    setMessage('掃描已開始');
+  }catch(e){setMessage(String(e))}}
+  async function stop(){try{await api('/api/stop',{method:'POST'});setMessage('已要求停止')}catch(e){setMessage(String(e))}}
+  return <main>
+    <header><h1>📷 Photo Organizer</h1><span className="badge">Milestone 1 · Read-only</span></header>
+    <p className="muted">照片與影片保留在 Windows 原始硬碟。此版本只建立索引，不搬移、不刪除。</p>
+    <section><h2>掃描 Windows 資料夾</h2><label htmlFor="paths">資料夾路徑，每行一個</label>
+      <textarea id="paths" rows={3} value={paths} onChange={e=>setPaths(e.target.value)} />
+      <div className="row"><button onClick={start} disabled={status.running}>開始掃描</button><button className="secondary" onClick={stop} disabled={!status.running}>停止掃描</button><span>{status.running?'掃描中':'閒置'} · 本次已索引 {status.indexed} · 錯誤 {status.errors}</span></div>
+      <small>{status.current}</small>{message&&<p role="status" className="message">{message}</p>}
+    </section>
+    <div className="cards">{(['photo','video'] as const).map(k=>{const x=stats.totals.find(t=>t.kind===k);return <article key={k}><span>{k==='photo'?'照片':'影片'}</span><strong>{(x?.count||0).toLocaleString()}</strong><small>{fmt(x?.bytes||0)}</small></article>})}<article><span>索引總數</span><strong>{stats.files.toLocaleString()}</strong><small>SQLite</small></article></div>
+    <section><h2>年份分布</h2><div className="row">{stats.years.map(x=><button key={`${x.year}-${x.kind}`} className="chip" onClick={()=>{setYear(String(x.year));setKind(x.kind);setPage(1)}}>{x.year} · {x.kind==='photo'?'照片':'影片'}：{x.count}</button>)}</div><p className="muted">目前使用檔案修改日期，尚非 EXIF 拍攝日期。</p></section>
+    <section><h2>媒體索引</h2><div className="row"><label>年份 <input type="number" placeholder="全部" value={year} onChange={e=>{setYear(e.target.value);setPage(1)}}/></label><label>類型 <select value={kind} onChange={e=>{setKind(e.target.value);setPage(1)}}><option value="">全部</option><option value="photo">照片</option><option value="video">影片</option></select></label><span>共 {total.toLocaleString()} 筆</span></div>
+      <div className="scroll"><table><thead><tr><th>路徑</th><th>類型</th><th>年月</th><th>大小</th></tr></thead><tbody>{items.map(x=><tr key={x.path}><td>{x.path}</td><td>{x.kind}</td><td>{x.year}-{String(x.month).padStart(2,'0')}</td><td>{fmt(x.size)}</td></tr>)}</tbody></table></div>
+      <div className="row"><button className="secondary" disabled={page===1} onClick={()=>setPage(p=>p-1)}>上一頁</button><span>第 {page} 頁</span><button className="secondary" disabled={page*50>=total} onClick={()=>setPage(p=>p+1)}>下一頁</button></div>
+    </section><footer>僅供可信任的家用網路使用。此版本沒有登入驗證，也不顯示照片縮圖。</footer>
+  </main>;
+}
 createRoot(document.getElementById('root')!).render(<App/>);

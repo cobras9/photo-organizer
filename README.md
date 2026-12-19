@@ -53,3 +53,13 @@ If your clone lives elsewhere, replace `C:\photo-organizer` with the actual path
 - Existing index entries for removed files are not purged automatically.
 - Restarting a scan updates indexed paths but does not resume at the exact interrupted file.
 - This is a local prototype, not a backup solution. Windows 10 should be kept protected with ESU or upgraded.
+
+## Milestone 2: EXIF, duplicates and similarity
+
+After a successful folder scan:
+
+1. Click **分析照片 Metadata**. This reads supported image EXIF dates and computes a pHash. The samples table shows capture date, resolution, and paths. This does **not** yet change the main year filter, which still uses file modification time.
+2. Click **分析完全重複檔案** to calculate SHA-256 for same-size candidate files. The results show groups of identical bytes, including videos.
+3. Review **相似照片候選**. The pHash comparison is heuristic and currently uses a prefix bucket to limit CPU cost, so it can miss matches. No delete or quality ranking is performed.
+
+All analysis writes only to the local SQLite database. **Never delete originals based on an automated similarity score.** HEIC/RAW decoding is not bundled; unsupported files count as analysis errors. Video EXIF is not supported yet.

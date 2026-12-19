@@ -132,3 +132,6 @@ def assets(filename: str):
     if not file.is_file(): raise HTTPException(404, 'Asset not found')
     types = {'.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
     return FileResponse(file, media_type=types.get(file.suffix.lower(), 'application/octet-stream'))
+
+# Register analysis endpoints after defining core endpoints.
+from . import analysis  # noqa: E402,F401

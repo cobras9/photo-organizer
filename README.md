@@ -1,22 +1,12 @@
-# Photo Organizer - Milestone 1.1
+# Photo Organizer | Milestones 1–4 (review-first prototype)
 
-Local-first Windows 10 photo/video inventory. FastAPI + SQLite + React/Vite. **Does not move, rename, delete, or upload original media.**
+A Windows 10 local-first photo/video organizer with a React dashboard accessible from a Mac on the same private LAN. **It never deletes source files.** All output actions are **verified copies** to a destination you select. Duplicate and similar candidates go into `Review_Duplicates` and `Review_Similar`. You decide what to keep.
 
-## What's fixed
+## Install / update existing cobras9/photo-organizer
 
-JavaScript assets are served with explicit `text/javascript` MIME type, and CSS with `text/css`. This addresses blank dashboards caused by a Windows environment returning `text/plain` for built `.js` files. Also includes a clean React dashboard and build instructions.
-
-## Requirements
-
-- Windows 10 with Python 3.11+ and Node.js LTS/npm installed.
-- Git (if updating your repository).
-- Private home network only. **No authentication**: any device that can reach port 8765 can view indexed paths and trigger scans. Do not port-forward or expose this service on public networks.
-
-## Update your existing GitHub clone
-
-1. Back up any local edits. Stop the server with Ctrl+C.
-2. Copy the contents of this ZIP's `photo-organizer` folder **into your existing repository root**, overwriting tracked project source files. Do not delete your existing `data` directory or `.git` folder.
-3. From Windows CMD:
+1. Stop the old `start-windows.bat` server (Ctrl+C). Back up `data/media.db` and your existing source code first.
+2. Copy the contents of this ZIP's `photo-organizer` folder into your existing repo root. Keep `.git`, your database and any personal files. This version uses `backend/main.py` instead of the old `backend/app/main.py`; the Windows launcher points to the new entrypoint.
+3. On Windows **CMD**, from your repository folder:
 
 ```cmd
 cd /d C:\photo-organizer\frontend
@@ -26,40 +16,33 @@ cd ..
 start-windows.bat
 ```
 
-4. Open http://localhost:8765 and hard-refresh with Ctrl+Shift+R.
-5. In F12 > Network, verify the built JS returns `200` and `Content-Type: text/javascript`.
-6. After verifying, publish:
+4. Open `http://localhost:8765`. For Mac access, use `ipconfig` to find Windows IPv4, then open `http://WINDOWS-IP:8765` on the same trusted home network. Firewall must be Private only.
+5. After testing, run `git status`, `git add .`, `git commit -m "Implement review-first milestones 1-4"`, `git push origin main`.
 
-```cmd
-git status
-git add .
-git commit -m "Fix frontend JS MIME type and restore dashboard"
-git push origin main
-```
+The startup script installs Python dependencies from `backend/requirements.txt`. Requires Python 3.11+ and Node.js LTS. Database and thumbnail cache are excluded by `.gitignore`.
 
-If your clone lives elsewhere, replace `C:\photo-organizer` with the actual path. Never overwrite `.git` or a personal media database.
+## Workflow
 
-## First test
+1. **Scan**: add up to 20 Windows folders (one per line), then click Scan. SQLite persists the index. You can stop and re-run the scan; it revisits files and updates records, rather than resuming at an exact byte offset.
+2. **EXIF + pHash**: read EXIF capture dates from supported images, generate perceptual hashes and dimensions. Falls back to file modification date. Some HEIC/RAW files and videos lack supported metadata readers.
+3. **SHA-256**: hashes only same-size candidate files. Duplicates are displayed in groups with estimated potential savings. No deletion.
+4. **Similar**: thumbnail side-by-side comparison. The resolution-based suggestion is *not* a definitive image-quality judgment; pHash can produce false positives and miss matches.
+5. **Preview**: select `organize` (year/month Photos/Videos), `quarantine_duplicates`, or `quarantine_similar`. Enter a destination on a drive with enough free space. The plan shows counts, bytes and sample source/target paths. Same-name collisions are avoided with source-path hash prefixes.
+6. **Execute**: only after checking independent backup confirmation. Copies are written to temporary files, SHA-256 verified and renamed into place. Source files remain in their original locations. Existing destination files are not overwritten.
+7. **Undo**: moves unchanged output copies into an `Undo_Review` folder (does not delete them). Changed or missing output files are skipped. All operations are logged in SQLite.
 
-- In the dashboard, enter a **real Windows folder path**, e.g. `D:\Photos`, one path per line.
-- Start with 100-500 photos. Watch scan status and visit http://localhost:8765/api/stats.
-- Scan results are saved in `data/media.db` (ignored by Git).
-- To access from a Mac on the same home network, find the Windows IPv4 address using `ipconfig` and open `http://WINDOWS-IP:8765`. Restrict Windows Defender Firewall rule to Private networks.
+## Limitations and safety
 
-## Known limitations
+- **No login**: do not expose port 8765 to the internet, port-forward, or use public Wi-Fi. Anyone on the reachable network can trigger analysis and copying. This is a private-network prototype, not a hardened service.
+- The UI currently shows a bounded set of duplicate/similar candidates; it does not guarantee exhaustive discovery. Similar review candidates are selected only when a close pHash pair has differing resolution. Verify each manually.
+- Copying 50,000–200,000 media files may take hours and consume substantial disk space. Start with 100–500 files and test destination capacity.
+- Rescanning doesn't automatically remove entries for deleted source paths. Recheck sources before acting. File content can change between preview and execution; the copy process checks file size and SHA-256 of copied bytes but cannot guarantee consistency if a source is being modified concurrently.
+- Undo isn't a true rollback of a previous move because originals are never moved. It moves generated copies into Undo_Review, without deleting anything.
+- Metadata analysis reads images; thumbnails are cached in `data/thumbs`. The SQLite database and generated thumbnails stay local.
+- Video capture metadata extraction and video preview are not yet implemented. Video grouping currently uses file modification time. HEIC/RAW may need codecs.
+- The old v1.1/v1.2 media index is migrated when the new backend first runs. Back up `data/media.db` before upgrading.
+- Windows 10 should be upgraded or protected by Extended Security Updates.
 
-- Uses file **modification** date, not EXIF capture date.
-- No thumbnail browsing, deduplication, similarity detection, or quality scoring yet.
-- Existing index entries for removed files are not purged automatically.
-- Restarting a scan updates indexed paths but does not resume at the exact interrupted file.
-- This is a local prototype, not a backup solution. Windows 10 should be kept protected with ESU or upgraded.
+## API
 
-## Milestone 2: EXIF, duplicates and similarity
-
-After a successful folder scan:
-
-1. Click **分析照片 Metadata**. This reads supported image EXIF dates and computes a pHash. The samples table shows capture date, resolution, and paths. This does **not** yet change the main year filter, which still uses file modification time.
-2. Click **分析完全重複檔案** to calculate SHA-256 for same-size candidate files. The results show groups of identical bytes, including videos.
-3. Review **相似照片候選**. The pHash comparison is heuristic and currently uses a prefix bucket to limit CPU cost, so it can miss matches. No delete or quality ranking is performed.
-
-All analysis writes only to the local SQLite database. **Never delete originals based on an automated similarity score.** HEIC/RAW decoding is not bundled; unsupported files count as analysis errors. Video EXIF is not supported yet.
+`GET /docs` provides the API reference. Main endpoints: `/api/scan`, `/api/analyze`, `/api/hash`, `/api/status`, `/api/stats`, `/api/media`, `/api/duplicates`, `/api/similar`, `/api/plan`, `/api/execute`, `/api/operations`, `/api/undo`.

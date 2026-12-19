@@ -1,92 +1,35 @@
-import {useEffect, useState} from 'react';
+import {useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import './style.css';
-
-type Media = {path:string; kind:string; size:number; year:number; month:number};
-type Stats = {files:number; totals:{kind:string;count:number;bytes:number}[]; years:{year:number;kind:string;count:number}[]};
-type Status = {running:boolean;scanned:number;indexed:number;errors:number;current:string};
-const fmt = (n:number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n/1024).toFixed(1)} KB` : n < 1073741824 ? `${(n/1048576).toFixed(1)} MB` : `${(n/1073741824).toFixed(2)} GB`;
-async function api<T>(url:string, init?:RequestInit):Promise<T> {
-  const response=await fetch(url,init);
-  const data=await response.json();
-  if(!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
-  return data as T;
-}
+type Media={path:string;kind:string;size:number;year:number;month:number;captured:string|null;width:number|null;height:number|null};
+type Group={hash:string;paths:string[];count:number;saving:number};
+type Pair={a:{path:string;width:number;height:number};b:{path:string;width:number;height:number};distance:number};
+type Plan={plan_id:string;action:string;count:number;bytes:number;samples:{source:string;target:string;bytes:number}[];mode:string};
+type Op={id:string;created:string;action:string;status:string;copied:number};
+const fmt=(n:number)=>n<1048576?`${(n/1024).toFixed(1)} KB`:`${(n/1073741824).toFixed(2)} GB`;
+async function api<T>(path:string,body?:object):Promise<T>{const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);const d=await r.json();if(!r.ok)throw Error(d.detail||`HTTP ${r.status}`);return d}
+function Thumb({path}:{path:string}){return <img className="thumb" loading="lazy" src={'/api/thumbnail?path='+encodeURIComponent(path)} alt="照片縮圖（不支援的格式可能無法顯示）"/>}
 function App(){
-  const [paths,setPaths]=useState('D:\\Photos');
-  const [stats,setStats]=useState<Stats>({files:0,totals:[],years:[]});
-  const [status,setStatus]=useState<Status>({running:false,scanned:0,indexed:0,errors:0,current:''});
-  const [items,setItems]=useState<Media[]>([]);
-  const [total,setTotal]=useState(0);
-  const [year,setYear]=useState('');
-  const [kind,setKind]=useState('');
-  const [page,setPage]=useState(1);
-  const [message,setMessage]=useState('');
-  const [analysis,setAnalysis]=useState<{running:boolean;phase:string;processed:number;total:number;errors:number}>({running:false,phase:'idle',processed:0,total:0,errors:0});
-  const [duplicates,setDuplicates]=useState<{sha256:string;count:number;bytes_reclaimable:number;paths:string[]}[]>([]);
-  const [similar,setSimilar]=useState<{a:string;b:string;distance:number;a_pixels:number;b_pixels:number}[]>([]);
-  const [metadata,setMetadata]=useState<{path:string;captured:string;width:number;height:number}[]>([]);
-  const [metaCount,setMetaCount]=useState({analyzed_photos:0,exif_dates:0});
-  async function loadAnalysis(){try{
-    const [s,d,m,e]=await Promise.all([
-      api<typeof analysis>('/api/analyze/status'),
-      api<{groups:typeof duplicates}>('/api/duplicates'),
-      api<{pairs:typeof similar}>('/api/similar'),
-      api<typeof metaCount>('/api/metadata/stats')]);
-    setAnalysis(s);setDuplicates(d.groups);setSimilar(m.pairs);setMetaCount(e);
-    const samples=await api<{items:typeof metadata}>('/api/metadata/samples');setMetadata(samples.items);
-  }catch(e){setMessage(String(e))}}
-  useEffect(()=>{loadAnalysis();const timer=window.setInterval(loadAnalysis,5000);return ()=>clearInterval(timer)},[]);
-  async function runAnalysis(endpoint:string){try{
-    setMessage('');await api(endpoint,{method:'POST'});setMessage('分析已開始，請等待完成');loadAnalysis();
-  }catch(e){setMessage(String(e))}}
-
-  useEffect(()=>{
-    let alive=true;
-    async function refresh(){try{
-      const [s,t]=await Promise.all([api<Status>('/api/status'),api<Stats>('/api/stats')]);
-      if(alive){setStatus(s);setStats(t)}
-    }catch(e){if(alive)setMessage(String(e))}}
-    refresh();const timer=window.setInterval(refresh,2500);
-    return ()=>{alive=false;clearInterval(timer)};
-  },[]);
-  useEffect(()=>{
-    let alive=true;
-    const params=new URLSearchParams({page:String(page),page_size:'50'});
-    if(year)params.set('year',year);
-    if(kind)params.set('kind',kind);
-    api<{total:number;items:Media[]}>('/api/media?'+params).then(d=>{if(alive){setTotal(d.total);setItems(d.items)}}).catch(e=>{if(alive)setMessage(String(e))});
-    return ()=>{alive=false};
-  },[page,year,kind,stats.files]);
-  async function start(){try{
-    setMessage('');
-    await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paths:paths.split('\n').map(p=>p.trim()).filter(Boolean)})});
-    setMessage('掃描已開始');
-  }catch(e){setMessage(String(e))}}
-  async function stop(){try{await api('/api/stop',{method:'POST'});setMessage('已要求停止')}catch(e){setMessage(String(e))}}
-  return <main>
-    <header><h1>📷 Photo Organizer</h1><span className="badge">Milestone 1 · Read-only</span></header>
-    <p className="muted">照片與影片保留在 Windows 原始硬碟。此版本只建立索引，不搬移、不刪除。</p>
-    <section><h2>掃描 Windows 資料夾</h2><label htmlFor="paths">資料夾路徑，每行一個</label>
-      <textarea id="paths" rows={3} value={paths} onChange={e=>setPaths(e.target.value)} />
-      <div className="row"><button onClick={start} disabled={status.running}>開始掃描</button><button className="secondary" onClick={stop} disabled={!status.running}>停止掃描</button><span>{status.running?'掃描中':'閒置'} · 本次已索引 {status.indexed} · 錯誤 {status.errors}</span></div>
-      <small>{status.current}</small>{message&&<p role="status" className="message">{message}</p>}
-    </section>
-    <div className="cards">{(['photo','video'] as const).map(k=>{const x=stats.totals.find(t=>t.kind===k);return <article key={k}><span>{k==='photo'?'照片':'影片'}</span><strong>{(x?.count||0).toLocaleString()}</strong><small>{fmt(x?.bytes||0)}</small></article>})}<article><span>索引總數</span><strong>{stats.files.toLocaleString()}</strong><small>SQLite</small></article></div>
-    <section><h2>年份分布</h2><div className="row">{stats.years.map(x=><button key={`${x.year}-${x.kind}`} className="chip" onClick={()=>{setYear(String(x.year));setKind(x.kind);setPage(1)}}>{x.year} · {x.kind==='photo'?'照片':'影片'}：{x.count}</button>)}</div><p className="muted">目前使用檔案修改日期，尚非 EXIF 拍攝日期。</p></section>
-    <section><h2>媒體索引</h2><div className="row"><label>年份 <input type="number" placeholder="全部" value={year} onChange={e=>{setYear(e.target.value);setPage(1)}}/></label><label>類型 <select value={kind} onChange={e=>{setKind(e.target.value);setPage(1)}}><option value="">全部</option><option value="photo">照片</option><option value="video">影片</option></select></label><span>共 {total.toLocaleString()} 筆</span></div>
-      <div className="scroll"><table><thead><tr><th>路徑</th><th>類型</th><th>年月</th><th>大小</th></tr></thead><tbody>{items.map(x=><tr key={x.path}><td>{x.path}</td><td>{x.kind}</td><td>{x.year}-{String(x.month).padStart(2,'0')}</td><td>{fmt(x.size)}</td></tr>)}</tbody></table></div>
-      <div className="row"><button className="secondary" disabled={page===1} onClick={()=>setPage(p=>p-1)}>上一頁</button><span>第 {page} 頁</span><button className="secondary" disabled={page*50>=total} onClick={()=>setPage(p=>p+1)}>下一頁</button></div>
-    </section>
-    <section><h2>EXIF 拍攝日期與相似照片</h2><p className="muted">讀取支援的照片格式，建立 EXIF 日期、解析度與 pHash。HEIC/RAW 可能需要額外解碼器。影片尚未讀取拍攝日期。</p>
-      <div className="row"><button disabled={analysis.running||status.running} onClick={()=>runAnalysis('/api/analyze/metadata')}>分析照片 Metadata</button><span>已分析 {metaCount.analyzed_photos} 張 · 有 EXIF 日期 {metaCount.exif_dates} 張</span></div>
-      <p>{analysis.running?`${analysis.phase}: ${analysis.processed}/${analysis.total}，錯誤 ${analysis.errors}`:'分析閒置'}</p>
-      <h3>拍攝日期樣本</h3><div className="scroll"><table><thead><tr><th>路徑</th><th>EXIF 拍攝時間</th><th>解析度</th></tr></thead><tbody>{metadata.map(x=><tr key={x.path}><td>{x.path}</td><td>{x.captured}</td><td>{x.width} × {x.height}</td></tr>)}</tbody></table></div>
-      <h3>相似照片候選（pHash）</h3><p className="muted">僅比較部分雜湊桶，可能漏掉相似照片。像素數不等於照片品質。</p><div className="scroll"><table><thead><tr><th>照片 A</th><th>照片 B</th><th>距離</th></tr></thead><tbody>{similar.map((x,i)=><tr key={i}><td>{x.a}</td><td>{x.b}</td><td>{x.distance}</td></tr>)}</tbody></table></div>
-    </section>
-    <section><h2>完全重複檔案（SHA-256）</h2><p className="muted">只對相同大小的候選檔案計算雜湊，可能耗時。只列出重複組，不刪除任何檔案。</p><button disabled={analysis.running||status.running} onClick={()=>runAnalysis('/api/analyze/duplicates')}>分析完全重複檔案</button>
-      {duplicates.map(x=><article key={x.sha256}><strong>{x.count} 個相同檔案 · 可人工檢查約 {fmt(x.bytes_reclaimable)}</strong><ul>{x.paths.map(p=><li key={p}>{p}</li>)}</ul></article>)}
-    </section><footer>僅供可信任的家用網路使用。此版本沒有登入驗證，也不顯示照片縮圖。</footer>
-  </main>;
+ const [paths,setPaths]=useState('D:\\Photos\nE:\\Photos');const [status,setStatus]=useState<any>({running:false,processed:0,total:0,errors:0,kind:'idle'});
+ const [stats,setStats]=useState<any>({files:0,exif:0,totals:[],years:[]});const [media,setMedia]=useState<Media[]>([]);const [count,setCount]=useState(0);
+ const [groups,setGroups]=useState<Group[]>([]);const [pairs,setPairs]=useState<Pair[]>([]);const [operations,setOperations]=useState<Op[]>([]);
+ const [page,setPage]=useState(1);const [kind,setKind]=useState('');const [year,setYear]=useState('');const [msg,setMsg]=useState('');
+ const [action,setAction]=useState('quarantine_duplicates');const [dest,setDest]=useState('F:\\PhotoOrganizerReview');const [plan,setPlan]=useState<Plan|null>(null);const [backup,setBackup]=useState(false);
+ async function refresh(){try{const [s,t,d,p,o]=await Promise.all([api<any>('/api/status'),api<any>('/api/stats'),api<{groups:Group[]}>('/api/duplicates'),api<{pairs:Pair[]}>('/api/similar'),api<{operations:Op[]}>('/api/operations')]);setStatus(s);setStats(t);setGroups(d.groups);setPairs(p.pairs);setOperations(o.operations)}catch(e){setMsg(String(e))}}
+ useEffect(()=>{refresh();const t=setInterval(refresh,3500);return()=>clearInterval(t)},[]);
+ useEffect(()=>{let live=true;const q=new URLSearchParams({page:String(page),limit:'40'});if(kind)q.set('kind',kind);if(year)q.set('year',year);api<{items:Media[];total:number}>('/api/media?'+q).then(d=>{if(live){setMedia(d.items);setCount(d.total)}}).catch(e=>setMsg(String(e)));return()=>{live=false}},[page,kind,year,stats.files,stats.exif]);
+ async function run(path:string,body:object={}){try{setMsg('');await api(path,body);setMsg('已開始，請查看進度');refresh()}catch(e){setMsg(String(e))}}
+ async function preview(){try{const p=await api<Plan>('/api/plan',{action,destination:dest});setPlan(p);setBackup(false);setMsg('預覽完成，尚未複製任何檔案')}catch(e){setMsg(String(e))}}
+ async function execute(){if(!plan)return;try{const result=await api<{operation_id:string}>('/api/execute',{plan_id:plan.plan_id,confirm_backup:backup});setMsg('複製已開始，操作 ID: '+result.operation_id);setPlan(null);refresh()}catch(e){setMsg(String(e))}}
+ return <main><header><h1>📷 Photo Organizer</h1><span className="badge">Milestones 1–4 · Review-first</span></header><p className="muted">Windows 本機處理，Mac 瀏覽器操作。所有整理和待審查檔案都採用<strong>複製</strong>，不刪除或搬走原始檔案。</p>
+ <section><h2>① 掃描與索引</h2><label htmlFor="folders">Windows 資料夾（每行一個）</label><textarea id="folders" rows={3} value={paths} onChange={e=>setPaths(e.target.value)}/><div className="row"><button disabled={status.running} onClick={()=>run('/api/scan',{paths:paths.split('\n').map(s=>s.trim()).filter(Boolean)})}>掃描 / 繼續索引</button><button disabled={status.running} onClick={()=>run('/api/analyze')}>EXIF + pHash 分析</button><button disabled={status.running} onClick={()=>run('/api/hash')}>SHA-256 重複分析</button><button className="secondary" disabled={!status.running} onClick={()=>run('/api/stop')}>停止</button></div><p role="status">{status.running?`執行中：${status.kind}`:'閒置'} · 已處理 {status.processed}/{status.total||'未知'} · 錯誤 {status.errors}</p><small>{status.current}</small>{msg&&<p className="notice" role="alert">{msg}</p>}</section>
+ <div className="cards"><article><span>媒體總數</span><strong>{stats.files.toLocaleString()}</strong></article><article><span>EXIF 日期</span><strong>{stats.exif.toLocaleString()}</strong></article><article><span>完全重複組</span><strong>{groups.length}</strong><small>目前最多顯示 100 組</small></article></div>
+ <section><h2>② 照片與影片瀏覽</h2><div className="row"><label>年份 <input type="number" placeholder="全部" value={year} onChange={e=>{setYear(e.target.value);setPage(1)}}/></label><label>類型 <select value={kind} onChange={e=>{setKind(e.target.value);setPage(1)}}><option value="">全部</option><option value="photo">照片</option><option value="video">影片</option></select></label><span>符合 {count.toLocaleString()} 筆</span></div><div className="gallery">{media.map(x=><article key={x.path}>{x.kind==='photo'?<Thumb path={x.path}/>:<div className="video">🎬 Video</div>}<div className="path" title={x.path}>{x.path}</div><small>{x.captured||`${x.year}-${String(x.month).padStart(2,'0')} (修改日期)`} · {fmt(x.size)}</small></article>)}</div><div className="row"><button className="secondary" disabled={page<=1} onClick={()=>setPage(page-1)}>上一頁</button><span>第 {page} 頁</span><button className="secondary" disabled={page*40>=count} onClick={()=>setPage(page+1)}>下一頁</button></div></section>
+ <section><h2>③ 完全重複檔案</h2><p className="muted">SHA-256 相同代表檔案內容相同。下列「可節省空間」是假設未來只保留一份的估算，程式不會刪除。</p>{groups.slice(0,30).map(g=><details key={g.hash}><summary>{g.count} 份 · 潛在節省 {fmt(g.saving)}</summary><ul>{g.paths.map(p=><li key={p}>{p}</li>)}</ul></details>)}{!groups.length&&<p>尚未找到重複組。先執行 SHA-256 分析。</p>}</section>
+ <section><h2>④ 相似照片比較</h2><p className="muted">pHash 產生候選，並排預覽；建議優先保留較高解析度版本，但畫質、表情與構圖仍需你親自判斷。</p><div className="pairs">{pairs.slice(0,30).map((p,i)=><article key={i}><div className="pair"><div><Thumb path={p.a.path}/><small>{p.a.width} × {p.a.height}</small><div className="path">{p.a.path}</div></div><div><Thumb path={p.b.path}/><small>{p.b.width} × {p.b.height}</small><div className="path">{p.b.path}</div></div></div><p>相似距離 {p.distance} · 建議保留：{(p.a.width||0)*(p.a.height||0)>=(p.b.width||0)*(p.b.height||0)?'左邊（解析度較高或相同）':'右邊（解析度較高）'}</p></article>)}</div>{!pairs.length&&<p>尚無候選。先執行 EXIF + pHash 分析。</p>}</section>
+ <section><h2>⑤ 整理預覽與待審查資料夾</h2><p className="muted">可依年月建立整理副本，或把完全重複／較低解析度的相似候選複製到 Review 資料夾。原始檔案不動。</p><div className="row"><label>模式 <select value={action} onChange={e=>{setAction(e.target.value);setPlan(null)}}><option value="organize">依年月複製整理</option><option value="quarantine_duplicates">重複檔案待審查</option><option value="quarantine_similar">相似照片待審查</option></select></label><label>目的資料夾 <input className="wide" value={dest} onChange={e=>{setDest(e.target.value);setPlan(null)}}/></label><button disabled={status.running} onClick={preview}>產生預覽</button></div>
+ {plan&&<div className="plan"><h3>預覽：{plan.count.toLocaleString()} 個檔案 · 約 {fmt(plan.bytes)}</h3><p>{plan.mode}</p><div className="scroll"><table><thead><tr><th>來源</th><th>目標</th></tr></thead><tbody>{plan.samples.map(x=><tr key={x.source}><td>{x.source}</td><td>{x.target}</td></tr>)}</tbody></table></div><label className="check"><input type="checkbox" checked={backup} onChange={e=>setBackup(e.target.checked)}/> 我已確認有獨立備份，並了解這會佔用額外磁碟空間。</label><button disabled={!backup||status.running||plan.count===0} onClick={execute}>確認執行複製</button></div>}</section>
+ <section><h2>⑥ 操作日誌與復原</h2><p className="muted">復原不刪除任何檔案，而是將尚未修改的副本移到其資料夾內的 Undo_Review，讓你自行檢查。</p>{operations.map(o=><div className="op" key={o.id}><div><strong>{o.action}</strong> · {o.status} · {o.copied} copies<br/><small>{o.created} · {o.id}</small></div><button className="secondary" disabled={status.running||o.status==='running'||o.status.startsWith('undo')} onClick={()=>run('/api/undo',{operation_id:o.id})}>復原到 Undo_Review</button></div>)}</section>
+ <footer>⚠️ 請先備份。此工具尚無登入驗證，只限可信任的家用區域網路，不要開放至網際網路。部分 RAW/HEIC、影片拍攝日期可能無法解析。</footer></main>
 }
 createRoot(document.getElementById('root')!).render(<App/>);

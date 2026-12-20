@@ -1,12 +1,12 @@
-# Photo Organizer | Milestones 1–4 (review-first prototype)
+# Photo Organizer v1.5 | Milestones 1–5
 
-A Windows 10 local-first photo/video organizer with a React dashboard accessible from a Mac on the same private LAN. **It never deletes source files.** All output actions are **verified copies** to a destination you select. Duplicate and similar candidates go into `Review_Duplicates` and `Review_Similar`. You decide what to keep.
+Windows 10 local-first media organizer with React/TypeScript UI, FastAPI backend and SQLite index. Mac can access it over a trusted private LAN. **This is a prototype; test with a small folder and an independent backup before using original-file quarantine.**
 
-## Install / update existing cobras9/photo-organizer
+## Install / upgrade existing cobras9/photo-organizer
 
-1. Stop the old `start-windows.bat` server (Ctrl+C). Back up `data/media.db` and your existing source code first.
-2. Copy the contents of this ZIP's `photo-organizer` folder into your existing repo root. Keep `.git`, your database and any personal files. This version uses `backend/main.py` instead of the old `backend/app/main.py`; the Windows launcher points to the new entrypoint.
-3. On Windows **CMD**, from your repository folder:
+1. Stop the old server (`Ctrl+C`). Back up your existing `data/media.db`, your source photos, and any local code edits.
+2. Extract this ZIP and copy the **contents** of `photo-organizer` into your existing Git repository root. Keep `.git` and `data/media.db` (do not replace them). The backend entrypoint is now `backend/main.py`; the new `start-windows.bat` uses it.
+3. From Windows **CMD**:
 
 ```cmd
 cd /d C:\photo-organizer\frontend
@@ -16,33 +16,47 @@ cd ..
 start-windows.bat
 ```
 
-4. Open `http://localhost:8765`. For Mac access, use `ipconfig` to find Windows IPv4, then open `http://WINDOWS-IP:8765` on the same trusted home network. Firewall must be Private only.
-5. After testing, run `git status`, `git add .`, `git commit -m "Implement review-first milestones 1-4"`, `git push origin main`.
+4. Open `http://localhost:8765`. If connecting from Mac, use the Windows private LAN IPv4 from `ipconfig` (`http://WINDOWS-IP:8765`). Restrict Windows Firewall to Private networks. **No login authentication exists**; never port-forward to the internet.
+5. After verifying locally, publish from your existing repo:
 
-The startup script installs Python dependencies from `backend/requirements.txt`. Requires Python 3.11+ and Node.js LTS. Database and thumbnail cache are excluded by `.gitignore`.
+```cmd
+git status
+git add .
+git commit -m "Integrate blur detection and quarantine milestone 5"
+git push origin main
+```
 
-## Workflow
+Requires Python 3.11+ and Node.js LTS. Python dependencies are installed by `start-windows.bat`. Node modules and built frontend are not included in the GitHub source ZIP; run `npm install` and `npm run build`.
 
-1. **Scan**: add up to 20 Windows folders (one per line), then click Scan. SQLite persists the index. You can stop and re-run the scan; it revisits files and updates records, rather than resuming at an exact byte offset.
-2. **EXIF + pHash**: read EXIF capture dates from supported images, generate perceptual hashes and dimensions. Falls back to file modification date. Some HEIC/RAW files and videos lack supported metadata readers.
-3. **SHA-256**: hashes only same-size candidate files. Duplicates are displayed in groups with estimated potential savings. No deletion.
-4. **Similar**: thumbnail side-by-side comparison. The resolution-based suggestion is *not* a definitive image-quality judgment; pHash can produce false positives and miss matches.
-5. **Preview**: select `organize` (year/month Photos/Videos), `quarantine_duplicates`, or `quarantine_similar`. Enter a destination on a drive with enough free space. The plan shows counts, bytes and sample source/target paths. Same-name collisions are avoided with source-path hash prefixes.
-6. **Execute**: only after checking independent backup confirmation. Copies are written to temporary files, SHA-256 verified and renamed into place. Source files remain in their original locations. Existing destination files are not overwritten.
-7. **Undo**: moves unchanged output copies into an `Undo_Review` folder (does not delete them). Changed or missing output files are skipped. All operations are logged in SQLite.
+## Feature workflow
 
-## Limitations and safety
+1. **Scan** up to 20 folders. SQLite records file paths, sizes, dates and types. Stop/re-run resumes through a persistent index but rescans the directory tree; it is not an exact checkpoint resume.
+2. **EXIF + pHash + Blur**: supported image formats get capture dates, resolution, pHash and a fixed-scale variance-of-Laplacian sharpness score. Low scores indicate *candidates*, not proof of irreparable blur.
+3. **SHA-256 duplicates**: hashes files with matching sizes; displays duplicate groups and estimated space savings.
+4. **Similarity review**: displays side-by-side thumbnails and pHash distance; candidate search is bounded and may miss matches.
+5. **Organize**: dry-run preview then verified copies into `YEAR/MONTH/Photos` and `Videos`. Same-name collisions are avoided with stable path prefixes.
+6. **Repair**: for low-score candidates, generates sharpened JPEG *copies* in `Repaired/Enhanced`. Uses Pillow UnsharpMask, not generative AI restoration. Sharpening cannot reliably recover lost detail or prove that a photo is repairable.
+7. **Mode B: Blur Quarantine**: preview candidates under a configurable score threshold (default 40). **After independent-backup and original-move confirmations**, copies each original to `Ready_For_Deletion/Blurry`, verifies SHA-256, then removes the source path. This is a move, not permanent deletion. The user must review the isolated originals manually.
+8. **Undo**: for quarantine operations, restores original paths from the isolated copy and removes the quarantined copy only after successful SHA-256 verification. For normal copy operations, moves generated copies into `Undo_Review`. SQLite keeps operation logs.
 
-- **No login**: do not expose port 8765 to the internet, port-forward, or use public Wi-Fi. Anyone on the reachable network can trigger analysis and copying. This is a private-network prototype, not a hardened service.
-- The UI currently shows a bounded set of duplicate/similar candidates; it does not guarantee exhaustive discovery. Similar review candidates are selected only when a close pHash pair has differing resolution. Verify each manually.
-- Copying 50,000–200,000 media files may take hours and consume substantial disk space. Start with 100–500 files and test destination capacity.
-- Rescanning doesn't automatically remove entries for deleted source paths. Recheck sources before acting. File content can change between preview and execution; the copy process checks file size and SHA-256 of copied bytes but cannot guarantee consistency if a source is being modified concurrently.
-- Undo isn't a true rollback of a previous move because originals are never moved. It moves generated copies into Undo_Review, without deleting anything.
-- Metadata analysis reads images; thumbnails are cached in `data/thumbs`. The SQLite database and generated thumbnails stay local.
-- Video capture metadata extraction and video preview are not yet implemented. Video grouping currently uses file modification time. HEIC/RAW may need codecs.
-- The old v1.1/v1.2 media index is migrated when the new backend first runs. Back up `data/media.db` before upgrading.
-- Windows 10 should be upgraded or protected by Extended Security Updates.
+## Important limitations
 
-## API
+- **Do not use automatic quarantine on your entire library without calibrating the threshold on 20–50 diverse images first.** Smooth skies, night photos, portraits with intentional background blur, and low-texture images can score poorly despite being valuable.
+- The software cannot reliably determine whether blur is irreparable. It quarantines low-score *candidates* according to your selected threshold, not photos proven beyond repair. Review the generated sharpened versions and original candidates before any manual deletion.
+- If source and destination are on different drives, moving involves a verified copy followed by removal of the source. Unexpected power loss or file-system errors may leave both copies; operation logs help investigate. Maintain a separate backup.
+- If files are actively changing while copied, results may be unreliable. Do not run while photo-import software is writing the same folders.
+- HEIC/RAW support depends on installed Pillow codecs. Videos use file modification dates and do not have video thumbnail playback in this version.
+- Indexed paths are not automatically purged after files move. Re-scan the source folders after quarantine or undo; missing old entries may remain until future index cleanup support.
+- Existing destination files are never overwritten. Failed operations are logged, and undo skips missing or modified files.
+- This tool has no authentication, TLS or remote access security. Use only on a trusted home LAN. Windows 10 should be upgraded or covered by Extended Security Updates.
 
-`GET /docs` provides the API reference. Main endpoints: `/api/scan`, `/api/analyze`, `/api/hash`, `/api/status`, `/api/stats`, `/api/media`, `/api/duplicates`, `/api/similar`, `/api/plan`, `/api/execute`, `/api/operations`, `/api/undo`.
+## Testing
+
+From the project root, after installing Python dependencies and `pytest`/`httpx`:
+
+```cmd
+py -m pip install pytest httpx
+py -m pytest tests -q
+```
+
+The included test uses synthetic images to check scanning, blur analysis, quarantine, and undo. It does not validate real-world blur classification accuracy or Windows cross-drive failure recovery.

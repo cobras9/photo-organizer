@@ -1,12 +1,23 @@
-# Photo Organizer v1.5 | Milestones 1–5
+# Photo Organizer v1.6 - Move-first Organizer
 
-Windows 10 local-first media organizer with React/TypeScript UI, FastAPI backend and SQLite index. Mac can access it over a trusted private LAN. **This is a prototype; test with a small folder and an independent backup before using original-file quarantine.**
+Designed for Windows 10 with a Mac browser on a trusted home LAN. Focused on **moving** photos and videos, without creating full-size duplicates.
 
-## Install / upgrade existing cobras9/photo-organizer
+## What changed
 
-1. Stop the old server (`Ctrl+C`). Back up your existing `data/media.db`, your source photos, and any local code edits.
-2. Extract this ZIP and copy the **contents** of `photo-organizer` into your existing Git repository root. Keep `.git` and `data/media.db` (do not replace them). The backend entrypoint is now `backend/main.py`; the new `start-windows.bat` uses it.
-3. From Windows **CMD**:
+- Scans photos/videos from up to 20 Windows folders. Other file types are ignored and left untouched.
+- Moves photos to `DESTINATION/Photos/YYYY/filename.ext` and videos to `DESTINATION/Videos/YYYY/filename.ext`.
+- Uses EXIF capture date for supported still photos, otherwise file modification date. Videos currently use file modification date.
+- **Same-name destinations are overwritten** using `os.replace`, after preview and explicit confirmation. This replaces the previous destination file; the overwritten version **cannot be recovered by Undo**. Maintain a separate backup.
+- Only **same-volume** moves are supported. Cross-drive moves are skipped, because they require copying file contents and temporary free space. For a multi-drive library, choose a destination folder on each source drive and run each drive separately.
+- Stop and re-scan are supported. A re-scan revisits the tree and updates the index; it is not an exact checkpoint resume.
+- Operation history is stored in SQLite. Undo restores non-overwritten moved files when the original path is free; overwritten moves are skipped.
+- Old repair and duplicate-analysis workflows are not included in this simplified v1.6 UI.
+
+## Upgrade existing GitHub repo
+
+1. Stop your old server. **Back up** the existing `data/media.db`, your source photos, and your current project.
+2. Extract this ZIP and copy the contents of `photo-organizer/` into the existing repository root. Preserve `.git` and `data/media.db`. This release uses `backend/main.py`.
+3. Windows CMD:
 
 ```cmd
 cd /d C:\photo-organizer\frontend
@@ -16,47 +27,32 @@ cd ..
 start-windows.bat
 ```
 
-4. Open `http://localhost:8765`. If connecting from Mac, use the Windows private LAN IPv4 from `ipconfig` (`http://WINDOWS-IP:8765`). Restrict Windows Firewall to Private networks. **No login authentication exists**; never port-forward to the internet.
-5. After verifying locally, publish from your existing repo:
+4. Open `http://localhost:8765`. Enter one or more Windows source folders, choose a destination **on the same drive**, scan, preview, confirm backup and move, then execute.
+5. Inspect results before pushing:
 
 ```cmd
 git status
 git add .
-git commit -m "Integrate blur detection and quarantine milestone 5"
+git commit -m "v1.6 move-first photo and video organizer"
 git push origin main
 ```
 
-Requires Python 3.11+ and Node.js LTS. Python dependencies are installed by `start-windows.bat`. Node modules and built frontend are not included in the GitHub source ZIP; run `npm install` and `npm run build`.
+## Example
 
-## Feature workflow
+Source `D:\Unsorted\IMG_001.jpg` with year 2021 becomes `D:\OrganizedMedia\Photos\2021\IMG_001.jpg`.
+Source `D:\Unsorted\MOV_001.mp4` with year 2022 becomes `D:\OrganizedMedia\Videos\2022\MOV_001.mp4`.
+`D:\Unsorted\notes.pdf` remains untouched.
 
-1. **Scan** up to 20 folders. SQLite records file paths, sizes, dates and types. Stop/re-run resumes through a persistent index but rescans the directory tree; it is not an exact checkpoint resume.
-2. **EXIF + pHash + Blur**: supported image formats get capture dates, resolution, pHash and a fixed-scale variance-of-Laplacian sharpness score. Low scores indicate *candidates*, not proof of irreparable blur.
-3. **SHA-256 duplicates**: hashes files with matching sizes; displays duplicate groups and estimated space savings.
-4. **Similarity review**: displays side-by-side thumbnails and pHash distance; candidate search is bounded and may miss matches.
-5. **Organize**: dry-run preview then verified copies into `YEAR/MONTH/Photos` and `Videos`. Same-name collisions are avoided with stable path prefixes.
-6. **Repair**: for low-score candidates, generates sharpened JPEG *copies* in `Repaired/Enhanced`. Uses Pillow UnsharpMask, not generative AI restoration. Sharpening cannot reliably recover lost detail or prove that a photo is repairable.
-7. **Mode B: Blur Quarantine**: preview candidates under a configurable score threshold (default 40). **After independent-backup and original-move confirmations**, copies each original to `Ready_For_Deletion/Blurry`, verifies SHA-256, then removes the source path. This is a move, not permanent deletion. The user must review the isolated originals manually.
-8. **Undo**: for quarantine operations, restores original paths from the isolated copy and removes the quarantined copy only after successful SHA-256 verification. For normal copy operations, moves generated copies into `Undo_Review`. SQLite keeps operation logs.
+## Important safeguards and limitations
 
-## Important limitations
+- **Overwrite is destructive to the existing destination file**. It is intentional per v1.6 requirements. The previous version is not kept. Undo cannot recover it. Always back up before using this mode.
+- If multiple source folders contain the same filename and year, the last processed file wins. Preview shows the first 50 planned moves; examine destination collisions before proceeding.
+- Cross-drive moves are deliberately skipped; no full-size copy is created. The dashboard reports skipped counts.
+- Do not include the destination inside a source scan without adding it to the excluded destination list, otherwise already-organized files can appear in the index. The move planner skips paths inside the destination.
+- Existing older index entries for missing files remain until rescanned/cleaned; the planner skips missing paths.
+- The web service has no authentication. Restrict access to a trusted private LAN, never expose port 8765 to the internet.
+- Windows 10 is out of standard support; use extended security updates or upgrade.
 
-- **Do not use automatic quarantine on your entire library without calibrating the threshold on 20–50 diverse images first.** Smooth skies, night photos, portraits with intentional background blur, and low-texture images can score poorly despite being valuable.
-- The software cannot reliably determine whether blur is irreparable. It quarantines low-score *candidates* according to your selected threshold, not photos proven beyond repair. Review the generated sharpened versions and original candidates before any manual deletion.
-- If source and destination are on different drives, moving involves a verified copy followed by removal of the source. Unexpected power loss or file-system errors may leave both copies; operation logs help investigate. Maintain a separate backup.
-- If files are actively changing while copied, results may be unreliable. Do not run while photo-import software is writing the same folders.
-- HEIC/RAW support depends on installed Pillow codecs. Videos use file modification dates and do not have video thumbnail playback in this version.
-- Indexed paths are not automatically purged after files move. Re-scan the source folders after quarantine or undo; missing old entries may remain until future index cleanup support.
-- Existing destination files are never overwritten. Failed operations are logged, and undo skips missing or modified files.
-- This tool has no authentication, TLS or remote access security. Use only on a trusted home LAN. Windows 10 should be upgraded or covered by Extended Security Updates.
+## Validation
 
-## Testing
-
-From the project root, after installing Python dependencies and `pytest`/`httpx`:
-
-```cmd
-py -m pip install pytest httpx
-py -m pytest tests -q
-```
-
-The included test uses synthetic images to check scanning, blur analysis, quarantine, and undo. It does not validate real-world blur classification accuracy or Windows cross-drive failure recovery.
+`npm run build` and a simulated-move integration test pass. The test environment cannot validate Windows filesystem rename semantics, and the test mocks rename because the sandbox uses separate device IDs. **Test with 20–50 disposable media files on your actual Windows drive before moving irreplaceable photos.**

@@ -1,32 +1,40 @@
-# Photo Organizer v1.8 Diagnostics Hotfix
+# Photo Organizer v1.9 - Complete GitHub ZIP
 
-This is a **non-destructive patch** for the existing v1.8 repository. It does not replace any photo organization, duplicate, blur, EXIF, or similarity feature.
+**No patch script.** This release is a full-source ZIP, designed for your workflow: update the GitHub repository with the ZIP contents, then download the latest repository ZIP on Windows.
 
-## What it fixes
+## What changed
 
-- A FastAPI unhandled exception previously returned plain text `Internal Server Error` (HTTP 500). The old React API client called `response.json()` blindly, producing `SyntaxError: Unexpected token 'I'`.
-- The new backend middleware responds with structured JSON including `request_id`, method, and path. Full Python traceback remains in the Windows server console (not exposed over the LAN).
-- The new React API client reads the raw response once and handles JSON, plain text, HTTP errors, and network failures separately.
-- A visible error panel shows HTTP status, endpoint, request ID, error message, expandable response and downloadable JSON report. History holds up to 30 errors in memory and can be cleared.
+- Structured FastAPI HTTP 500 JSON responses, including Request ID and endpoint; Python tracebacks remain in the Windows console.
+- React error diagnostics panel: HTTP status, endpoint, Request ID, expandable response, JSON export, clear history. Plain-text `Internal Server Error` no longer causes a misleading JSON syntax error.
+- Independent checkbox tools: EXIF scanning, pHash similarity, SHA-256 duplicates, Laplacian blur analysis, sharpened repair copies, year-based photo/video moves, duplicate/blur Review moves.
+- EXIF dates never fall back to Last Updated; unknown photo/video dates are placed in `Unknown_Date` when organizing.
+- Side-by-side photo similarity review with user-selected keeper and optional move to `Similar_Review`.
+- Preview-first, same-volume moves, overwrite OFF by default. Explicit backup and overwrite confirmation required.
 
-## Apply on Windows CMD
+## Windows update
 
-1. Stop `start-windows.bat` with Ctrl+C. Back up your Git repository and `data/media.db`.
-2. Extract this ZIP to a temporary folder.
-3. From that folder, run:
+1. **Stop the old server completely** (Ctrl+C and close the old command window). Windows `WinError 32` means another process has a file open. Do not run `apply_patch.py`.
+2. Back up the existing `data/media.db`, photos and local code edits. Do not overwrite your `.git` folder.
+3. Replace the source files in your GitHub repo with this ZIP's `photo-organizer/` contents. Push to GitHub.
+4. On Windows download the latest GitHub ZIP, extract into a **new folder** (for example `C:\photo-organizer-v1.9`) rather than overwriting files held by the old process. Copy your backed-up `data/media.db` into the new `data` directory if you want to retain your index.
+5. In Windows CMD:
 
 ```cmd
-py apply_patch.py C:\photo-organizer
-cd /d C:\photo-organizer\frontend
+cd /d C:\photo-organizer-v1.9\frontend
+npm install
 npm run build
 cd ..
 start-windows.bat
 ```
 
-4. Open `http://localhost:8765/api/diagnostics/health` to confirm diagnostics enabled.
-5. Retry the operation that failed. The Dashboard should display the diagnostic panel. Compare its Request ID with the Windows server console traceback.
-6. After testing, use `git status`, `git add .`, `git commit -m "Add structured API diagnostics and error UI"`, `git push origin main`.
+6. Open `http://localhost:8765/api/diagnostics/health` (expect `{"ok":true,"version":"1.9"}`), then `http://localhost:8765`.
 
-The patch creates `.before-debug-fix.bak` copies of `backend/main.py` and `frontend/src/main.tsx`. Do not commit backups or sensitive logs. The diagnostic report may contain local paths and should be reviewed before sharing.
+## Important limitations
 
-**Note:** This improves diagnosis but does not claim to fix the underlying move error. The Request ID and server traceback will identify whether it is a filesystem permission, SQLite constraint, collision, or other issue.
+- The `WinError 32` file lock was caused by the previous patch trying to replace a Python file in use. The new full ZIP avoids patching a live installation, but Windows can still lock files if the old server is running.
+- The new error UI makes failures understandable; it does not guarantee that the underlying file move succeeds. If a move fails, compare the Request ID with the Windows console traceback.
+- Background job failures are logged to the Windows console and increment the error counter. They do not currently appear as individual entries in the HTTP error panel because they occur after the HTTP request completes.
+- A file with an existing destination filename can be overwritten only after explicit confirmation. **The overwritten version cannot be restored**. Keep an independent backup.
+- Cross-drive moves are skipped to avoid copying full-size files. Unknown capture dates are not guessed. Some HEIC/RAW codecs and video capture metadata are unsupported.
+- The application is for a trusted private LAN only; there is no login authentication. Do not expose port 8765 to the internet.
+- The package was built and API smoke-tested in a Linux sandbox, not on your Windows 10 device. Start with 20-50 disposable media files before using it on your full collection.

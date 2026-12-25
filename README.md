@@ -1,23 +1,11 @@
-# Photo Organizer v1.6 - Move-first Organizer
+# Photo Organizer v1.7
 
-Designed for Windows 10 with a Mac browser on a trusted home LAN. Focused on **moving** photos and videos, without creating full-size duplicates.
+Windows 10 + Mac browser, FastAPI + SQLite + React/TypeScript. This version prioritizes **real photo capture dates** and **manual selection of a keeper from similar photos**.
 
-## What changed
+## Install / update your existing repo
 
-- Scans photos/videos from up to 20 Windows folders. Other file types are ignored and left untouched.
-- Moves photos to `DESTINATION/Photos/YYYY/filename.ext` and videos to `DESTINATION/Videos/YYYY/filename.ext`.
-- Uses EXIF capture date for supported still photos, otherwise file modification date. Videos currently use file modification date.
-- **Same-name destinations are overwritten** using `os.replace`, after preview and explicit confirmation. This replaces the previous destination file; the overwritten version **cannot be recovered by Undo**. Maintain a separate backup.
-- Only **same-volume** moves are supported. Cross-drive moves are skipped, because they require copying file contents and temporary free space. For a multi-drive library, choose a destination folder on each source drive and run each drive separately.
-- Stop and re-scan are supported. A re-scan revisits the tree and updates the index; it is not an exact checkpoint resume.
-- Operation history is stored in SQLite. Undo restores non-overwritten moved files when the original path is free; overwritten moves are skipped.
-- Old repair and duplicate-analysis workflows are not included in this simplified v1.6 UI.
-
-## Upgrade existing GitHub repo
-
-1. Stop your old server. **Back up** the existing `data/media.db`, your source photos, and your current project.
-2. Extract this ZIP and copy the contents of `photo-organizer/` into the existing repository root. Preserve `.git` and `data/media.db`. This release uses `backend/main.py`.
-3. Windows CMD:
+1. Stop the old server. Back up `data/media.db`, your source photos, and local edits. Preserve `.git` and `data/media.db` when copying this ZIP into your repo.
+2. Open Windows CMD:
 
 ```cmd
 cd /d C:\photo-organizer\frontend
@@ -27,32 +15,37 @@ cd ..
 start-windows.bat
 ```
 
-4. Open `http://localhost:8765`. Enter one or more Windows source folders, choose a destination **on the same drive**, scan, preview, confirm backup and move, then execute.
-5. Inspect results before pushing:
+3. Open `http://localhost:8765`. Use your Windows LAN IP from Mac on the same private network. Do not expose this unauthenticated app to the internet.
+4. After testing, `git add .`, `git commit -m "v1.7 EXIF and interactive similar photo review"`, `git push origin main`.
 
-```cmd
-git status
-git add .
-git commit -m "v1.6 move-first photo and video organizer"
-git push origin main
-```
+## Workflow
 
-## Example
+1. Enter source folders and a review destination. Run **重新掃描 EXIF**. Supported still images use EXIF DateTimeOriginal (tag 36867), DateTimeDigitized (36868), then DateTime (306). **No fallback to file modification time**. Missing or invalid EXIF becomes **日期未知**; video dates are also unknown in this version.
+2. Run **分析相似照片 pHash**. Pillow + ImageHash compute a 64-bit perceptual hash. Some HEIC/RAW formats may fail without optional codecs; the error counter reports failures.
+3. Click a photo. The app shows near matches using Hamming distance (default <=8). You can adjust 0–20. This is a heuristic: different photos can match, and visually similar ones can be missed.
+4. Select **保留這張** for one image. Uncheck any candidate you do not want to move. Preview the rest, then confirm independent backup before moving into `ReviewFolder/Similar_Review`.
+5. Review the moved files yourself. **No automatic deletion or overwrite.** Moves are restricted to the same drive to avoid needing additional full-size storage. If the review destination is on another drive, the app rejects the plan.
 
-Source `D:\Unsorted\IMG_001.jpg` with year 2021 becomes `D:\OrganizedMedia\Photos\2021\IMG_001.jpg`.
-Source `D:\Unsorted\MOV_001.mp4` with year 2022 becomes `D:\OrganizedMedia\Videos\2022\MOV_001.mp4`.
-`D:\Unsorted\notes.pdf` remains untouched.
+## Important limitations
 
-## Important safeguards and limitations
+- The v1.6 general year-folder move/overwrite interface is **not included** in this v1.7 build. The focus is EXIF indexing and interactive similarity review. If you need year sorting again, do not overwrite your only copy of v1.6.
+- The app does not yet extract QuickTime/MP4 video creation metadata, parse dates from filenames, or handle all HEIC/RAW codecs. It deliberately leaves unknown dates unclassified rather than guessing 2026.
+- Previous v1.6 indexes can contain old years from file modification dates. Run a full EXIF rescan to update each reachable file; missing entries may remain in SQLite until manually cleaned.
+- Similarity comparison checks the indexed pHash values and can be slow on 200,000 photos. Start with a smaller library. The interface shows up to 80 matches.
+- Review moves are logged in SQLite, but automated undo is not yet exposed. Move files back manually if needed, using their original paths in the plan and log. Preserve an independent backup.
+- The thumbnail endpoint serves only indexed photos. The service has no authentication. Restrict it to a trusted home LAN.
 
-- **Overwrite is destructive to the existing destination file**. It is intentional per v1.6 requirements. The previous version is not kept. Undo cannot recover it. Always back up before using this mode.
-- If multiple source folders contain the same filename and year, the last processed file wins. Preview shows the first 50 planned moves; examine destination collisions before proceeding.
-- Cross-drive moves are deliberately skipped; no full-size copy is created. The dashboard reports skipped counts.
-- Do not include the destination inside a source scan without adding it to the excluded destination list, otherwise already-organized files can appear in the index. The move planner skips paths inside the destination.
-- Existing older index entries for missing files remain until rescanned/cleaned; the planner skips missing paths.
-- The web service has no authentication. Restrict access to a trusted private LAN, never expose port 8765 to the internet.
-- Windows 10 is out of standard support; use extended security updates or upgrade.
+## Integrated optional feature toolbox (v1.1-v1.6)
 
-## Validation
+The Dashboard now offers **independent checkboxes**. Only one optional task is selected at a time and nothing runs automatically:
 
-`npm run build` and a simulated-move integration test pass. The test environment cannot validate Windows filesystem rename semantics, and the test mocks rename because the sandbox uses separate device IDs. **Test with 20–50 disposable media files on your actual Windows drive before moving irreplaceable photos.**
+- Organize photos/videos by capture year into `Photos/YYYY`, `Videos/YYYY`, or `Unknown_Date` when capture date is missing.
+- SHA-256 exact duplicate analysis.
+- Move duplicate candidates to `Review_Duplicates`.
+- Laplacian variance blur analysis.
+- Unsharp Mask sharpened copies under `Repaired`.
+- Move low-score blur candidates to `Ready_For_Deletion/Blurry`.
+
+Optional move operations are preview-first, same-drive only, and require an independent-backup confirmation. Overwrite is **off by default** and requires a separate confirmation because replaced destination files cannot be recovered. These are independent workflows; selecting a checkbox does not start it until you click its action button. pHash similarity review remains a separate interactive workflow.
+
+**Limitations:** the older feature workflows are preserved as optional backend/UI capabilities, not bit-for-bit copies of earlier versions. In particular, blur candidate threshold is currently fixed at 40 for the optional review move, video creation-date extraction is not implemented, and automatic undo for optional moves is not provided. For 50,000-200,000 photos, test performance and results with a small sample first.

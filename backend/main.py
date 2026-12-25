@@ -1,15 +1,13 @@
-"""Photo Organizer v2.0. Same-volume cut/move with durable per-file audit."""
-import os,sqlite3,threading,time,uuid,json,hashlib,logging
+import hashlib,json,logging,os,sqlite3,threading,uuid
 from datetime import datetime,timezone
 from pathlib import Path
-from fastapi import FastAPI,HTTPException,Request
+from fastapi import FastAPI,HTTPException
 from fastapi.responses import FileResponse,JSONResponse
 from pydantic import BaseModel
-from PIL import Image,ImageOps,ImageFilter
-ROOT=Path(__file__).resolve().parents[1];DATA=ROOT/'data';DATA.mkdir(exist_ok=True);DB=DATA/'media.db';DIST=ROOT/'frontend/dist'
+from PIL import Image
+ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data';DATA.mkdir(exist_ok=True);DB=DATA/'media.db';DIST=ROOT/'frontend/dist'
 PHOTOS={'.jpg','.jpeg','.png'};VIDEOS={'.mp4'}
-app=FastAPI(title='Photo Organizer v2.0');mutex=threading.RLock();stop=threading.Event();state={'running':False,'phase':'idle','processed':0,'moved':0,'skipped':0,'errors':0,'current':''}
-logging.basicConfig(level=logging.INFO)
+app=FastAPI(title='Photo Organizer v2.1');lock=threading.Lock();stop=threading.Event();state={'running':False,'phase':'idle','processed':0,'moved':0,'duplicates':0,'skipped':0,'errors':0,'current':''}
 def db():
  c=sqlite3.connect(DB,timeout=30);c.row_factory=sqlite3.Row;c.execute('PRAGMA busy_timeout=30000');return c
 with db() as c:
@@ -17,112 +15,131 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS move_log(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT,source TEXT,target TEXT,kind TEXT,status TEXT,reason TEXT,created TEXT);
  CREATE INDEX IF NOT EXISTS ix_job_log ON move_log(job_id,status);
  CREATE TABLE IF NOT EXISTS media(path TEXT PRIMARY KEY,kind TEXT,size INTEGER,mtime REAL,year INTEGER,month INTEGER,captured TEXT,extension TEXT,phash TEXT,width INTEGER,height INTEGER,sha256 TEXT,blur REAL);''')
- old={r['name'] for r in c.execute('PRAGMA table_info(media)')}
- for col,typ in [('kind','TEXT'),('size','INTEGER'),('mtime','REAL'),('year','INTEGER'),('month','INTEGER'),('captured','TEXT'),('extension','TEXT'),('phash','TEXT'),('width','INTEGER'),('height','INTEGER'),('sha256','TEXT'),('blur','REAL')]:
-  if col not in old:c.execute(f'ALTER TABLE media ADD COLUMN {col} {typ}')
-@app.middleware('http')
-async def error_json(request:Request,call_next):
- rid=uuid.uuid4().hex[:12]
- try:
-  r=await call_next(request);r.headers['X-Request-ID']=rid;return r
- except Exception:
-  logging.exception('Request %s %s %s failed',rid,request.method,request.url.path)
-  return JSONResponse(status_code=500,content={'error':{'message':'Internal server error; see Windows console','request_id':rid,'path':request.url.path}},headers={'X-Request-ID':rid})
-class RunReq(BaseModel):sources:list[str];destination:str;confirm_backup:bool=False;include_nonmedia:bool=True
-class AnalyzeReq(BaseModel):mode:str
+ cols={x['name'] for x in c.execute('PRAGMA table_info(media)')}
+ for name,typ in [('kind','TEXT'),('size','INTEGER'),('mtime','REAL'),('year','INTEGER'),('month','INTEGER'),('captured','TEXT'),('extension','TEXT'),('phash','TEXT'),('width','INTEGER'),('height','INTEGER'),('sha256','TEXT'),('blur','REAL')]:
+  if name not in cols:c.execute(f'ALTER TABLE media ADD COLUMN {name} {typ}')
 
-def classify(p):
- e=p.suffix.lower()
- return 'photo' if e in PHOTOS else 'video' if e in VIDEOS else 'non-media'
+def kind(p):return 'photo' if p.suffix.lower() in PHOTOS else 'video' if p.suffix.lower() in VIDEOS else 'non-media'
 def capture(p):
- if classify(p)!='photo':return None
+ if kind(p)!='photo':return None
  try:
   with Image.open(p) as im:
    ex=im.getexif()
    for tag in (36867,36868,306):
-    val=ex.get(tag)
-    if val:
-     try:return datetime.strptime(str(val)[:19],'%Y:%m:%d %H:%M:%S').isoformat()
+    v=ex.get(tag)
+    if v:
+     try:return datetime.strptime(str(v)[:19],'%Y:%m:%d %H:%M:%S').isoformat()
      except ValueError:pass
  except Exception:pass
  return None
-
-def same_volume(src,dest):
- if os.name=='nt':return src.drive.lower()==dest.drive.lower()
- p=dest.parent
- while not p.exists() and p!=p.parent:p=p.parent
- return os.stat(src).st_dev==os.stat(p).st_dev
-
-def log_entry(c,jid,src,target,kind,status,reason=''):
- c.execute('INSERT INTO move_log(job_id,source,target,kind,status,reason,created) VALUES(?,?,?,?,?,?,?)',(jid,str(src),str(target),kind,status,reason,datetime.now(timezone.utc).isoformat()))
- c.commit()
- with mutex:
+def digest(p):
+ h=hashlib.sha256()
+ with p.open('rb') as f:
+  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
+ return h.hexdigest()
+def same_volume(src,dst):
+ if os.name=='nt':return src.drive.casefold()==dst.drive.casefold()
+ parent=dst.parent
+ while not parent.exists() and parent!=parent.parent:parent=parent.parent
+ return os.stat(src).st_dev==os.stat(parent).st_dev
+def log(c,jid,src,target,k,status,reason=''):
+ c.execute('INSERT INTO move_log(job_id,source,target,kind,status,reason,created) VALUES(?,?,?,?,?,?,?)',(jid,str(src),str(target),k,status,reason,datetime.now(timezone.utc).isoformat()));c.commit()
+ with lock:
   state['processed']+=1;state['current']=str(src)
-  if status=='moved':state['moved']+=1
-  elif status=='skipped':state['skipped']+=1
-  else:state['errors']+=1
+  key={'moved':'moved','duplicate':'duplicates','skipped':'skipped','error':'errors'}[status];state[key]+=1
+def unique(base,src):
+ if not base.exists():return base
+ prefix=hashlib.sha256(str(src).encode('utf-8')).hexdigest()[:12]
+ candidate=base.with_name(prefix+'_'+base.name);n=1
+ while candidate.exists():candidate=base.with_name(prefix+f'_{n}_'+base.name);n+=1
+ return candidate
 
-def move_worker(jid,roots,dest,include_nonmedia):
+def worker(jid,roots,dest,nonmedia):
  try:
   with db() as c:
-   with mutex:state['phase']='scan + classify + cut'
+   with lock:state['phase']='scan + SHA-256 + cut'
    for root in roots:
     for folder,dirs,files in os.walk(root):
      if stop.is_set():break
      here=Path(folder).resolve()
-     dirs[:]=[d for d in dirs if not (here/d).resolve().is_relative_to(dest)]
-     for name in files:
+     dirs[:]=[d for d in dirs if not (here/d).resolve().is_relative_to(dest) and not (here/d).is_symlink()]
+     for filename in files:
       if stop.is_set():break
-      src=Path(folder)/name
+      src=here/filename;k=kind(src)
+      if src.is_symlink():log(c,jid,src,'',k,'skipped','Symbolic link');continue
       if src.resolve().is_relative_to(dest):continue
-      kind=classify(src)
-      if kind=='non-media' and not include_nonmedia:
-       log_entry(c,jid,src,'',kind,'skipped','Non-media disabled');continue
+      if k=='non-media' and not nonmedia:log(c,jid,src,'',k,'skipped','Non-media disabled');continue
       try:
-       st=src.stat()
-       date=capture(src) if kind=='photo' else None
-       year=str(datetime.fromisoformat(date).year) if date else 'Unknown_Date'
-       if kind=='photo':target=dest/'Photos'/year/src.name
-       elif kind=='video':target=dest/'Videos'/'Unknown_Date'/src.name
-       else:target=dest/'non-media'/src.name
-       if not same_volume(src,target):log_entry(c,jid,src,target,kind,'skipped','Different volume: cut-only mode');continue
-       target.parent.mkdir(parents=True,exist_ok=True)
-       # Never silently overwrite. Resolve collision by placing file under Conflicts with stable unique name.
-       if target.exists():
-        suffix=hashlib.sha256(str(src).encode()).hexdigest()[:12]
-        target=dest/'Review_Conflicts'/kind/(suffix+'_'+src.name)
-        if target.exists():log_entry(c,jid,src,target,kind,'skipped','Collision target already exists');continue
-       os.rename(src,target) # same-volume cut, no full-size copy
-       c.execute('DELETE FROM media WHERE path IN (?,?)',(str(src),str(target)))
-       c.execute('INSERT INTO media(path,kind,size,mtime,year,month,captured,extension) VALUES(?,?,?,?,?,?,?,?)',(str(target),kind,st.st_size,st.st_mtime,int(year) if year!='Unknown_Date' else None,datetime.fromisoformat(date).month if date else None,date,src.suffix.lower()))
-       c.commit()
-       log_entry(c,jid,src,target,kind,'moved')
+       date=capture(src);year=str(datetime.fromisoformat(date).year) if date else 'Unknown_Date'
+       base=dest/('Photos' if k=='photo' else 'Videos' if k=='video' else 'non-media')
+       if k!='non-media':base=base/(year if k=='photo' else 'Unknown_Date')
+       target=base/src.name
+       if not same_volume(src,target):log(c,jid,src,target,k,'skipped','Different volume: cut-only mode');continue
+       # mkdir before any comparisons, then verify folder exists.
+       base.mkdir(parents=True,exist_ok=True)
+       if not base.is_dir():raise OSError(f'Destination directory unavailable: {base}')
+       original=src.stat();source_hash=digest(src)
+       # Exact duplicate detection across already-organized media (same size + SHA-256).
+       match=None
+       for row in c.execute('SELECT path FROM media WHERE size=? AND sha256=?',(original.st_size,source_hash)):
+        existing=Path(row['path'])
+        if existing.exists() and existing!=src and existing.stat().st_size==original.st_size and digest(existing)==source_hash:
+         match=existing;break
+       # Also compare with same-name target, even if it is not indexed yet.
+       if match is None and target.exists() and target!=src and target.stat().st_size==original.st_size and digest(target)==source_hash:match=target
+       status='moved';reason=''
+       if match is not None:
+        base=dest/'Review_Duplicates'/k
+        base.mkdir(parents=True,exist_ok=True)
+        if not base.is_dir():raise OSError(f'Review directory unavailable: {base}')
+        target=unique(base/src.name,src);status='duplicate';reason=f'Exact SHA-256 duplicate of {match}'
+       elif target.exists():
+        base=dest/'Review_Conflicts'/k;base.mkdir(parents=True,exist_ok=True)
+        if not base.is_dir():raise OSError(f'Conflict directory unavailable: {base}')
+        target=unique(base/src.name,src);reason='Filename conflict; contents differ'
+       # Never replace an existing file, even on POSIX.
+       if target.exists():raise FileExistsError(str(target))
+       os.rename(src,target)
+       # Post-move verification; if it fails, retain log and never delete anything.
+       if src.exists() or not target.is_file() or target.stat().st_size!=original.st_size or digest(target)!=source_hash:
+        raise OSError('Post-move verification failed; inspect source and destination')
+       c.execute('DELETE FROM media WHERE path=?',(str(src),))
+       c.execute('INSERT OR REPLACE INTO media(path,kind,size,mtime,year,month,captured,extension,sha256) VALUES(?,?,?,?,?,?,?,?,?)',(str(target),k,original.st_size,original.st_mtime,int(year) if k=='photo' and date else None,datetime.fromisoformat(date).month if date else None,date,src.suffix.lower(),source_hash));c.commit()
+       log(c,jid,src,target,k,status,reason)
+       c.execute('INSERT INTO tool_moves(source,target,operation,created) VALUES(?,?,?,?)',(str(src),str(target),'organize_'+status,datetime.now(timezone.utc).isoformat()));c.commit()
       except Exception as e:
        logging.exception('Move failed: %s',src)
-       log_entry(c,jid,src,'',kind,'error',f'{type(e).__name__}: {e}'[:500])
+       log(c,jid,src,'',k,'error',f'{type(e).__name__}: {e}'[:800])
     if stop.is_set():break
-   status='stopped' if stop.is_set() else 'completed'
-   c.execute('UPDATE jobs SET status=?,summary=? WHERE id=?',(status,json.dumps({k:state[k] for k in ('processed','moved','skipped','errors')}),jid));c.commit()
+   result='stopped' if stop.is_set() else 'completed'
+   with lock:summary={k:state[k] for k in ('processed','moved','duplicates','skipped','errors')}
+   c.execute('UPDATE jobs SET status=?,summary=? WHERE id=?',(result,json.dumps(summary),jid));c.commit()
  except Exception:
-  logging.exception('Pipeline failed')
+  logging.exception('Job failed')
   with db() as c:c.execute('UPDATE jobs SET status=? WHERE id=?',('failed',jid))
  finally:
-  with mutex:state.update(running=False,phase='idle',current='')
+  with lock:state['running']=False;state['phase']='idle';state['current']=''
+class Run(BaseModel):
+ sources:list[str];destination:str;include_nonmedia:bool=True;backup_confirmed:bool=False
 @app.post('/api/run')
-def run(req:RunReq):
- if not req.confirm_backup:raise HTTPException(400,'Confirm independent backup before moving originals')
+def run(req:Run):
+ if not req.backup_confirmed:raise HTTPException(400,'Confirm independent backup before moving originals')
  if not 1<=len(req.sources)<=20:raise HTTPException(400,'Choose 1-20 source folders')
  roots=[Path(x).resolve() for x in req.sources];dest=Path(req.destination).resolve()
  if any(not r.is_dir() for r in roots):raise HTTPException(400,'Source folder missing')
- if dest==Path(dest.anchor):raise HTTPException(400,'Destination cannot be drive root')
- if any(dest==r for r in roots):raise HTTPException(400,'Destination cannot equal source root')
- with mutex:
+ if not req.destination.strip() or dest==Path(dest.anchor):raise HTTPException(400,'Destination cannot be drive root')
+ if any(dest==r or r.is_relative_to(dest) for r in roots):raise HTTPException(400,'Source cannot be inside destination')
+ with lock:
   if state['running']:raise HTTPException(409,'Another job is running')
-  state.update(running=True,phase='starting',processed=0,moved=0,skipped=0,errors=0,current='');stop.clear()
+  state.update(running=True,phase='starting',processed=0,moved=0,duplicates=0,skipped=0,errors=0,current='');stop.clear()
  jid=uuid.uuid4().hex
- with db() as c:c.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)',(jid,datetime.now(timezone.utc).isoformat(),'running',json.dumps([str(x) for x in roots]),str(dest),'{}'))
- threading.Thread(target=move_worker,args=(jid,roots,dest,req.include_nonmedia),daemon=True).start()
- return {'job_id':jid,'message':'Scan + classify + CUT started'}
+ try:
+  with db() as c:c.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)',(jid,datetime.now(timezone.utc).isoformat(),'running',json.dumps([str(x) for x in roots]),str(dest),'{}'))
+  threading.Thread(target=worker,args=(jid,roots,dest,req.include_nonmedia),daemon=True).start()
+ except Exception:
+  with lock:state['running']=False
+  raise
+ return {'job_id':jid,'message':'Scan + analyze + CUT started'}
 @app.post('/api/stop')
 def stop_job():stop.set();return {'ok':True}
 @app.get('/api/status')
@@ -131,18 +148,21 @@ def status():return dict(state)
 def jobs():
  with db() as c:return {'items':[dict(r) for r in c.execute('SELECT id,created,status,destination,summary FROM jobs ORDER BY created DESC LIMIT 30')]}
 @app.get('/api/jobs/{job_id}/files')
-def job_files(job_id:str,status:str='',limit:int=300):
- if status not in ('','moved','skipped','error'):raise HTTPException(400)
+def files(job_id:str,status:str='',limit:int=300):
+ if status not in ('','moved','duplicate','skipped','error'):raise HTTPException(400,'Invalid status')
  with db() as c:
-  where=' WHERE job_id=?'+(' AND status=?' if status else '')
-  args=[job_id]+([status] if status else [])
-  total=c.execute('SELECT COUNT(*) FROM move_log'+where,args).fetchone()[0]
-  return {'total':total,'items':[dict(r) for r in c.execute('SELECT source,target,kind,status,reason FROM move_log'+where+' ORDER BY id DESC LIMIT ?',args+[min(max(limit,1),1000)])]}
+  clause=' WHERE job_id=?'+(' AND status=?' if status else '');args=[job_id]+([status] if status else [])
+  total=c.execute('SELECT COUNT(*) FROM move_log'+clause,args).fetchone()[0]
+  return {'total':total,'items':[dict(r) for r in c.execute('SELECT source,target,kind,status,reason FROM move_log'+clause+' ORDER BY id DESC LIMIT ?',args+[min(max(limit,1),1000)])]}
 @app.get('/api/stats')
 def stats():
  with db() as c:return {'files':c.execute('SELECT COUNT(*) FROM media').fetchone()[0]}
 @app.get('/api/diagnostics/health')
-def health():return {'ok':True,'version':'2.0'}
+def health():return {'ok':True,'version':'2.2'}
+@app.exception_handler(Exception)
+async def error_handler(request,exc):
+ logging.exception('Unhandled API error',exc_info=exc)
+ return JSONResponse(status_code=500,content={'error':'Internal server error','detail':str(exc),'path':str(request.url.path)})
 @app.get('/')
 def home():
  p=DIST/'index.html'
@@ -153,3 +173,5 @@ def asset(name:str):
  p=DIST/'assets'/name
  if not p.is_file():raise HTTPException(404)
  return FileResponse(p,media_type={'.js':'text/javascript','.css':'text/css'}.get(p.suffix,'application/octet-stream'))
+from .optional_tools import router as tools_router
+app.include_router(tools_router)

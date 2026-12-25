@@ -1,40 +1,43 @@
-# Photo Organizer v1.9 - Complete GitHub ZIP
+# Photo Organizer v2.0: Move-first edition
 
-**No patch script.** This release is a full-source ZIP, designed for your workflow: update the GitHub repository with the ZIP contents, then download the latest repository ZIP on Windows.
+**IMPORTANT:** This is a focused replacement implementation of the scan/classify/move workflow, not a feature-complete merge of v1.1-v1.9. The older similarity review, blur repair, SHA-256 duplicate workflows and undo UI are **not included** in this build. Keep a copy of your previous GitHub release until they are merged back.
 
-## What changed
+## What it does
+- One button: scan, classify, and **CUT** files on the same filesystem (uses `os.rename`, not `shutil.copy`).
+- `.jpg`, `.jpeg`, `.png` -> `Photos/<EXIF year>/` or `Photos/Unknown_Date/`.
+- `.mp4` -> `Videos/Unknown_Date/` (video capture metadata not yet implemented; no last-modified fallback).
+- All other file extensions -> `non-media/` if the checkbox is enabled. If disabled, files remain in the source and are logged as skipped.
+- Filename collisions -> `Review_Conflicts/<type>/` with a distinct prefix; no overwrite.
+- Cross-volume moves -> **skipped**, with explicit reason in job log. Moving across volumes without a copy is not possible.
+- Progress, stop button, per-file moved/skipped/error logs and persistent job history in SQLite.
+- Original empty source folders are not removed. Previously indexed paths in `media` are updated for moved files.
 
-- Structured FastAPI HTTP 500 JSON responses, including Request ID and endpoint; Python tracebacks remain in the Windows console.
-- React error diagnostics panel: HTTP status, endpoint, Request ID, expandable response, JSON export, clear history. Plain-text `Internal Server Error` no longer causes a misleading JSON syntax error.
-- Independent checkbox tools: EXIF scanning, pHash similarity, SHA-256 duplicates, Laplacian blur analysis, sharpened repair copies, year-based photo/video moves, duplicate/blur Review moves.
-- EXIF dates never fall back to Last Updated; unknown photo/video dates are placed in `Unknown_Date` when organizing.
-- Side-by-side photo similarity review with user-selected keeper and optional move to `Similar_Review`.
-- Preview-first, same-volume moves, overwrite OFF by default. Explicit backup and overwrite confirmation required.
+## Safety
+This version physically relocates originals. Ensure an independent backup before using it with irreplaceable files. Start with 10-20 disposable test files. It does **not** automatically delete files or overwrite collisions. There is no undo UI for these moves yet; consult the move log for source and destination. Do not set the destination inside a source folder if it contains files you still want scanned. Multiple source roots on different drives require destinations on the same corresponding drive or files will be skipped.
 
-## Windows update
-
-1. **Stop the old server completely** (Ctrl+C and close the old command window). Windows `WinError 32` means another process has a file open. Do not run `apply_patch.py`.
-2. Back up the existing `data/media.db`, photos and local code edits. Do not overwrite your `.git` folder.
-3. Replace the source files in your GitHub repo with this ZIP's `photo-organizer/` contents. Push to GitHub.
-4. On Windows download the latest GitHub ZIP, extract into a **new folder** (for example `C:\photo-organizer-v1.9`) rather than overwriting files held by the old process. Copy your backed-up `data/media.db` into the new `data` directory if you want to retain your index.
-5. In Windows CMD:
+## Windows install and GitHub ZIP workflow
+1. Commit this project source to your existing GitHub repo (keep `.git` and back up `data/media.db`).
+2. Download the latest GitHub ZIP on Windows. Stop the old server before replacing files.
+3. Unzip the new source. Copy the old `data/media.db` into the new project's `data` directory if you need to keep the index. Back it up first.
+4. In CMD, from the project root:
 
 ```cmd
-cd /d C:\photo-organizer-v1.9\frontend
+cd frontend
 npm install
 npm run build
 cd ..
 start-windows.bat
 ```
 
-6. Open `http://localhost:8765/api/diagnostics/health` (expect `{"ok":true,"version":"1.9"}`), then `http://localhost:8765`.
+5. Visit `http://localhost:8765` on Windows. From Mac, use `http://<Windows-LAN-IP>:8765` if firewall rules permit.
 
-## Important limitations
+Backend Python dependencies install through `start-windows.bat`. The frontend `dist` build is not committed. Do not commit `.venv`, `node_modules`, or SQLite DB files.
 
-- The `WinError 32` file lock was caused by the previous patch trying to replace a Python file in use. The new full ZIP avoids patching a live installation, but Windows can still lock files if the old server is running.
-- The new error UI makes failures understandable; it does not guarantee that the underlying file move succeeds. If a move fails, compare the Request ID with the Windows console traceback.
-- Background job failures are logged to the Windows console and increment the error counter. They do not currently appear as individual entries in the HTTP error panel because they occur after the HTTP request completes.
-- A file with an existing destination filename can be overwritten only after explicit confirmation. **The overwritten version cannot be restored**. Keep an independent backup.
-- Cross-drive moves are skipped to avoid copying full-size files. Unknown capture dates are not guessed. Some HEIC/RAW codecs and video capture metadata are unsupported.
-- The application is for a trusted private LAN only; there is no login authentication. Do not expose port 8765 to the internet.
-- The package was built and API smoke-tested in a Linux sandbox, not on your Windows 10 device. Start with 20-50 disposable media files before using it on your full collection.
+## Tests
+From project root with backend dependencies installed:
+
+```cmd
+.venv\Scripts\python.exe tests\test_move.py
+```
+
+The test creates temporary disposable files, runs same-volume moves, checks source disappearance, and verifies SQLite logs.

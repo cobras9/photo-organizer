@@ -1,31 +1,51 @@
-# Photo Organizer v2.2 (integrated move-first)
+# Photo Organizer v2.3
 
-Full project ZIP. Windows FastAPI + SQLite backend, React/TypeScript/Vite frontend, Mac browser over LAN.
+Full GitHub-ready source package (FastAPI + SQLite + React/TypeScript). Based on the v2.2 backend code supplied in chat; frontend retains the same one-button move-first workflow and independent image tools.
 
-## Preserved v2.0 workflow
-- One button: scan + analyze + CUT, same-volume `os.rename`, no copies.
-- JPG/JPEG/PNG -> Photos/EXIF year or Unknown_Date; MP4 -> Videos/Unknown_Date; other files -> non-media (checkbox).
-- No auto-delete, no overwrite. Filename conflicts -> Review_Conflicts.
-- Progress, stop, persistent job history and per-file error reports.
+## Change in v2.3
 
-## New in v2.1
-- Auto-create destination/review/conflict folders with `mkdir(parents=True,exist_ok=True)` and check they are directories.
-- SHA-256 exact duplicate detection against previously indexed files and same-name destination files. Duplicates are CUT to `Review_Duplicates/<kind>/`.
-- Check target size and SHA-256 after move, and verify source no longer exists. Error is logged if verification fails.
-- Source/target/status/reason are stored in SQLite. Duplicate file names in review receive a unique prefix.
+Byte-identical duplicates found by SHA-256 are CUT to a year-based Review folder:
+
+```
+OrganizedMedia/
+  Review_Duplicates/
+    Photos/
+      2021/
+        IMG_001.jpg
+        Conflict_001/
+          IMG_001.jpg
+      Unknown_Date/
+    Videos/
+      Unknown_Date/
+    non-media/
+      Unknown_Date/
+```
+
+- Photos use EXIF capture year, never last-modified year. Missing EXIF -> `Unknown_Date`.
+- MP4 and non-media files -> `Unknown_Date` because video capture metadata is not implemented.
+- Original filename is preserved even if two duplicates have the same name. Numbered `Conflict_001` subdirectories prevent overwrites.
+- The target folder is created before CUT; after CUT, size and SHA-256 are checked and the source must be absent.
+- New moves are tracked for Undo, provided the old path is still free and the moved file exists.
+
+## Preserved functions
+
+One-button scan + analyze + same-volume CUT, EXIF year sorting, SHA-256 exact duplicate detection, conflict review, non-media checkbox, progress, stop, per-file logs, SQLite, pHash similarity comparison, thumbnail browser, choose keep/move-to-Review, blur score, optional Unsharp Mask copy, and Undo UI.
 
 ## Important limitations
-- No cross-volume CUT; files on other drives are skipped and logged. To organize multiple drives, run a separate job with a destination on each drive.
-- SHA-256 detects **byte-identical** files, not visually similar photos. Existing destination files not indexed by this version and not at the same target name may not be recognized as duplicates. Reindex support is a future improvement.
-- MP4 capture date is not read yet. No fallback to file last-modified time.
-- The optional tools are newly implemented, not a byte-for-byte restoration of every historic UI or algorithm. Some legacy features such as automatic blur quarantine remain intentionally disabled.
-- Ensure an independent backup. Move operations are not automatically reversible. Empty source directories remain.
 
-## Update through GitHub ZIP
-1. Back up `data/media.db`, your previous source ZIP and any important photos.
-2. Replace project source in GitHub with this ZIP's `photo-organizer/` contents; keep `.git`.
-3. Stop the old Windows server. Download latest GitHub ZIP, unzip into a new directory and restore `data/media.db` if needed.
-4. In CMD, from the project root:
+- Same-volume CUT only. Different drives are skipped, not copied.
+- Duplicate detection checks indexed files and an existing same-name destination. Unindexed files elsewhere in the destination may not be found.
+- pHash is an approximate similarity candidate search (default first 2,000 indexed photos), not a full-library guarantee.
+- Blur score is a relative edge metric, not a definitive quality judgment.
+- Undo does not recover overwritten files from older versions. No automatic permanent deletion.
+- ZIP does not contain your SQLite database or photo files.
+
+## Update through GitHub and Windows
+
+1. Back up the current GitHub version and `data/media.db`. Stop the Windows server.
+2. Replace project source with this ZIP's `photo-organizer` contents, retaining `.git` and your database backup.
+3. Download latest ZIP on Windows. Restore `data/media.db` into the new `data` directory if keeping the old index.
+4. From the project root in CMD:
 
 ```cmd
 cd frontend
@@ -35,15 +55,8 @@ cd ..
 start-windows.bat
 ```
 
-5. Visit `http://localhost:8765`; Mac uses `http://<windows-ip>:8765` if firewall allows.
+5. Visit `http://localhost:8765`. Test with disposable duplicate files on the same Windows drive before running on your library.
 
-First test on 10-20 disposable files in source and destination folders on the same drive. Review the per-file log before using a large library.
+## Tests
 
-## Restored optional tools (v2.2)
-- Click indexed photos to display thumbnails and pHash similarity candidates. Select the photo to keep, tick the others, and CUT them into `Similar_Review`. Search currently examines up to 2,000 indexed images per query.
-- Blur edge-variance score and optional Unsharp Mask JPEG copy in `Enhanced_Review` (never overwrites originals). This is not AI restoration.
-- Undo UI for **new v2.2 moves** including one-button organize and Similar Review. Undo only when original path is free and target still exists; no restoration of files overwritten in older releases.
-- These tools are separate buttons and do not run automatically.
-- Source and destination paths remain visible in the UI.
-
-For a new version, back up `data/media.db` before upgrading; the database is migrated with additional tables. Start with disposable files and verify Undo on Windows.
+`python tests/test_duplicate_year.py` checks EXIF year, two identical-name duplicates, `Conflict_001`, move logs and Undo records. Sandbox test substitutes a simulated rename because its filesystem mounts differ; it is not a Windows filesystem integration test.

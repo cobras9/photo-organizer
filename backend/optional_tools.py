@@ -1,5 +1,5 @@
 """Optional image review and reversible move operations for Photo Organizer."""
-import hashlib,io,os,sqlite3,uuid
+import io,os
 from datetime import datetime,timezone
 from pathlib import Path
 from fastapi import APIRouter,HTTPException
@@ -11,36 +11,29 @@ from . import main as core
 router=APIRouter(prefix='/api/tools')
 with core.db() as c:
  c.execute('''CREATE TABLE IF NOT EXISTS tool_moves(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,target TEXT NOT NULL,operation TEXT NOT NULL,created TEXT NOT NULL,undone INTEGER NOT NULL DEFAULT 0)''')
-
 def inside_index(path):
  p=Path(path).resolve()
- with core.db() as c:
-  row=c.execute('SELECT path FROM media WHERE path=?',(str(p),)).fetchone()
+ with core.db() as c:row=c.execute('SELECT path FROM media WHERE path=?',(str(p),)).fetchone()
  if not row or not p.is_file():raise HTTPException(404,'Indexed file not found; scan and move it first')
  return p
-
 def open_photo(path):
  p=inside_index(path)
  if p.suffix.lower() not in core.PHOTOS:raise HTTPException(400,'Not a supported photo')
  return p
-
 def record_move(src,target,operation):
  if not core.same_volume(src,target):raise HTTPException(400,'Cross-volume CUT is not supported')
  target.parent.mkdir(parents=True,exist_ok=True)
  if not target.parent.is_dir():raise HTTPException(500,'Target directory could not be created')
  target=core.unique(target,src)
- before=core.digest(src)
- os.rename(src,target)
+ before=core.digest(src);os.rename(src,target)
  if src.exists() or not target.is_file() or core.digest(target)!=before:raise HTTPException(500,'Move verification failed; inspect both paths')
  with core.db() as c:
   c.execute('UPDATE media SET path=? WHERE path=?',(str(target),str(src)))
   c.execute('INSERT INTO tool_moves(source,target,operation,created) VALUES(?,?,?,?)',(str(src),str(target),operation,datetime.now(timezone.utc).isoformat()))
  return str(target)
-
 @router.get('/photos')
 def photos(limit:int=250,offset:int=0):
- with core.db() as c:
-  rows=c.execute("SELECT path,year,size FROM media WHERE kind='photo' ORDER BY path LIMIT ? OFFSET ?",(min(max(limit,1),500),max(offset,0))).fetchall()
+ with core.db() as c:rows=c.execute("SELECT path,year,size FROM media WHERE kind='photo' ORDER BY path LIMIT ? OFFSET ?",(min(max(limit,1),500),max(offset,0))).fetchall()
  return {'items':[dict(r) for r in rows]}
 @router.get('/thumbnail')
 def thumbnail(path:str):
@@ -72,12 +65,10 @@ def blur(path:str):
  p=open_photo(path)
  try:
   with Image.open(p) as im:
-   im=ImageOps.exif_transpose(im).convert('L');im.thumbnail((1024,1024));edges=im.filter(ImageFilter.FIND_EDGES)
-   score=ImageStat.Stat(edges).var[0]
+   im=ImageOps.exif_transpose(im).convert('L');im.thumbnail((1024,1024));edges=im.filter(ImageFilter.FIND_EDGES);score=ImageStat.Stat(edges).var[0]
   return {'path':str(p),'edge_variance':round(score,2),'note':'Relative edge score; not a universal blur classifier'}
  except Exception as e:raise HTTPException(422,str(e))
-class PhotoRequest(BaseModel):
- path:str
+class PhotoRequest(BaseModel):path:str
 @router.post('/sharpen')
 def sharpen(req:PhotoRequest):
  p=open_photo(req.path);output=p.parent/'Enhanced_Review';output.mkdir(parents=True,exist_ok=True)

@@ -5,20 +5,20 @@ from fastapi import FastAPI,HTTPException
 from fastapi.responses import FileResponse,JSONResponse
 from pydantic import BaseModel
 from PIL import Image
-ROOT=Path(__file__).resolve().parents[1]; DATA=ROOT/'data';DATA.mkdir(exist_ok=True);DB=DATA/'media.db';DIST=ROOT/'frontend/dist'
+ROOT=Path(__file__).resolve().parents[1];DATA=ROOT/'data';DATA.mkdir(exist_ok=True);DB=DATA/'media.db';DIST=ROOT/'frontend/dist'
 PHOTOS={'.jpg','.jpeg','.png'};VIDEOS={'.mp4'}
-app=FastAPI(title='Photo Organizer v2.1');lock=threading.Lock();stop=threading.Event();state={'running':False,'phase':'idle','processed':0,'moved':0,'duplicates':0,'skipped':0,'errors':0,'current':''}
+app=FastAPI(title='Photo Organizer v2.3');lock=threading.Lock();stop=threading.Event();state={'running':False,'phase':'idle','processed':0,'moved':0,'duplicates':0,'skipped':0,'errors':0,'current':''}
 def db():
  c=sqlite3.connect(DB,timeout=30);c.row_factory=sqlite3.Row;c.execute('PRAGMA busy_timeout=30000');return c
 with db() as c:
  c.executescript('''CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,created TEXT,status TEXT,source_roots TEXT,destination TEXT,summary TEXT);
  CREATE TABLE IF NOT EXISTS move_log(id INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT,source TEXT,target TEXT,kind TEXT,status TEXT,reason TEXT,created TEXT);
  CREATE INDEX IF NOT EXISTS ix_job_log ON move_log(job_id,status);
- CREATE TABLE IF NOT EXISTS media(path TEXT PRIMARY KEY,kind TEXT,size INTEGER,mtime REAL,year INTEGER,month INTEGER,captured TEXT,extension TEXT,phash TEXT,width INTEGER,height INTEGER,sha256 TEXT,blur REAL);''')
+ CREATE TABLE IF NOT EXISTS media(path TEXT PRIMARY KEY,kind TEXT,size INTEGER,mtime REAL,year INTEGER,month INTEGER,captured TEXT,extension TEXT,phash TEXT,width INTEGER,height INTEGER,sha256 TEXT,blur REAL);
+ CREATE TABLE IF NOT EXISTS tool_moves(id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,target TEXT NOT NULL,operation TEXT NOT NULL,created TEXT NOT NULL,undone INTEGER NOT NULL DEFAULT 0);''')
  cols={x['name'] for x in c.execute('PRAGMA table_info(media)')}
  for name,typ in [('kind','TEXT'),('size','INTEGER'),('mtime','REAL'),('year','INTEGER'),('month','INTEGER'),('captured','TEXT'),('extension','TEXT'),('phash','TEXT'),('width','INTEGER'),('height','INTEGER'),('sha256','TEXT'),('blur','REAL')]:
   if name not in cols:c.execute(f'ALTER TABLE media ADD COLUMN {name} {typ}')
-
 def kind(p):return 'photo' if p.suffix.lower() in PHOTOS else 'video' if p.suffix.lower() in VIDEOS else 'non-media'
 def capture(p):
  if kind(p)!='photo':return None
@@ -46,13 +46,27 @@ def log(c,jid,src,target,k,status,reason=''):
  c.execute('INSERT INTO move_log(job_id,source,target,kind,status,reason,created) VALUES(?,?,?,?,?,?,?)',(jid,str(src),str(target),k,status,reason,datetime.now(timezone.utc).isoformat()));c.commit()
  with lock:
   state['processed']+=1;state['current']=str(src)
-  key={'moved':'moved','duplicate':'duplicates','skipped':'skipped','error':'errors'}[status];state[key]+=1
+  state[{'moved':'moved','duplicate':'duplicates','skipped':'skipped','error':'errors'}[status]]+=1
 def unique(base,src):
  if not base.exists():return base
- prefix=hashlib.sha256(str(src).encode('utf-8')).hexdigest()[:12]
- candidate=base.with_name(prefix+'_'+base.name);n=1
+ prefix=hashlib.sha256(str(src).encode('utf-8')).hexdigest()[:12];candidate=base.with_name(prefix+'_'+base.name);n=1
  while candidate.exists():candidate=base.with_name(prefix+f'_{n}_'+base.name);n+=1
  return candidate
+
+def original_name_target(base,filename):
+ """Preserve filename by isolating collisions in numbered subdirectories."""
+ base.mkdir(parents=True,exist_ok=True)
+ if not base.is_dir():raise OSError(f'Destination directory unavailable: {base}')
+ target=base/filename
+ if not target.exists():return target
+ n=1
+ while True:
+  folder=base/f'Conflict_{n:03d}'
+  candidate=folder/filename
+  if not candidate.exists():
+   folder.mkdir(parents=True,exist_ok=True)
+   return candidate
+  n+=1
 
 def worker(jid,roots,dest,nonmedia):
  try:
@@ -75,34 +89,27 @@ def worker(jid,roots,dest,nonmedia):
        if k!='non-media':base=base/(year if k=='photo' else 'Unknown_Date')
        target=base/src.name
        if not same_volume(src,target):log(c,jid,src,target,k,'skipped','Different volume: cut-only mode');continue
-       # mkdir before any comparisons, then verify folder exists.
        base.mkdir(parents=True,exist_ok=True)
        if not base.is_dir():raise OSError(f'Destination directory unavailable: {base}')
-       original=src.stat();source_hash=digest(src)
-       # Exact duplicate detection across already-organized media (same size + SHA-256).
-       match=None
+       original=src.stat();source_hash=digest(src);match=None
        for row in c.execute('SELECT path FROM media WHERE size=? AND sha256=?',(original.st_size,source_hash)):
         existing=Path(row['path'])
-        if existing.exists() and existing!=src and existing.stat().st_size==original.st_size and digest(existing)==source_hash:
-         match=existing;break
-       # Also compare with same-name target, even if it is not indexed yet.
+        if existing.exists() and existing!=src and existing.stat().st_size==original.st_size and digest(existing)==source_hash:match=existing;break
        if match is None and target.exists() and target!=src and target.stat().st_size==original.st_size and digest(target)==source_hash:match=target
        status='moved';reason=''
        if match is not None:
-        base=dest/'Review_Duplicates'/k
-        base.mkdir(parents=True,exist_ok=True)
-        if not base.is_dir():raise OSError(f'Review directory unavailable: {base}')
-        target=unique(base/src.name,src);status='duplicate';reason=f'Exact SHA-256 duplicate of {match}'
+        category='Photos' if k=='photo' else 'Videos' if k=='video' else 'non-media'
+        review_year=year if k=='photo' else 'Unknown_Date'
+        base=dest/'Review_Duplicates'/category/review_year
+        target=original_name_target(base,src.name)
+        status='duplicate';reason=f'Exact SHA-256 duplicate of {match}'
        elif target.exists():
         base=dest/'Review_Conflicts'/k;base.mkdir(parents=True,exist_ok=True)
         if not base.is_dir():raise OSError(f'Conflict directory unavailable: {base}')
         target=unique(base/src.name,src);reason='Filename conflict; contents differ'
-       # Never replace an existing file, even on POSIX.
        if target.exists():raise FileExistsError(str(target))
        os.rename(src,target)
-       # Post-move verification; if it fails, retain log and never delete anything.
-       if src.exists() or not target.is_file() or target.stat().st_size!=original.st_size or digest(target)!=source_hash:
-        raise OSError('Post-move verification failed; inspect source and destination')
+       if src.exists() or not target.is_file() or target.stat().st_size!=original.st_size or digest(target)!=source_hash:raise OSError('Post-move verification failed; inspect source and destination')
        c.execute('DELETE FROM media WHERE path=?',(str(src),))
        c.execute('INSERT OR REPLACE INTO media(path,kind,size,mtime,year,month,captured,extension,sha256) VALUES(?,?,?,?,?,?,?,?,?)',(str(target),k,original.st_size,original.st_mtime,int(year) if k=='photo' and date else None,datetime.fromisoformat(date).month if date else None,date,src.suffix.lower(),source_hash));c.commit()
        log(c,jid,src,target,k,status,reason)
@@ -158,7 +165,7 @@ def files(job_id:str,status:str='',limit:int=300):
 def stats():
  with db() as c:return {'files':c.execute('SELECT COUNT(*) FROM media').fetchone()[0]}
 @app.get('/api/diagnostics/health')
-def health():return {'ok':True,'version':'2.2'}
+def health():return {'ok':True,'version':'2.3'}
 @app.exception_handler(Exception)
 async def error_handler(request,exc):
  logging.exception('Unhandled API error',exc_info=exc)
